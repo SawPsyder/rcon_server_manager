@@ -133,6 +133,7 @@ def test_registered_with_expected_capabilities():
     assert info.features.ban_list is False
     assert info.features.admin_say is True
     assert info.features.a2s_query is False
+    assert info.features.map_ranking is False
     assert info.features.admin_api is True
     assert info.features.console is True
     assert info.features.tls_optional is True

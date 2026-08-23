@@ -53,8 +53,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const s = await api.authStatus();
       setUser(s.authenticated ? s.user : null);
+      if (!s.authenticated) setMfaPending(false);
     } catch {
-      setUser(null);
+      // Transport blip (API reload, proxy reset). The cookie may still be
+      // valid — do not bounce to login. A later refresh or a 200
+      // `{authenticated:false}` is what actually signs us out.
     } finally {
       setLoading(false);
     }
@@ -65,12 +68,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     void reloadConfig();
   }, [refresh, reloadConfig]);
 
-  // A 401 on any non-auth call means the session died (expired, revoked, or the
-  // account was deactivated). Drop to signed-out so Protected redirects.
+  // A 401 on a non-auth call *might* mean the session died. Confirm with
+  // /api/auth/status before clearing: Vite maps a restarting API to 500, but
+  // a 401 during a brief outage must not look like a logout.
   useEffect(() => {
     setUnauthorizedHandler(() => {
-      setUser(null);
-      setMfaPending(false);
+      void (async () => {
+        try {
+          const s = await api.authStatus();
+          if (!s.authenticated) {
+            setUser(null);
+            setMfaPending(false);
+          }
+        } catch {
+          /* keep the current user while the backend is unreachable */
+        }
+      })();
     });
     return () => setUnauthorizedHandler(null);
   }, []);

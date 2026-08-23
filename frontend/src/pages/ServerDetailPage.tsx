@@ -17,6 +17,7 @@ import { useAuth } from "../auth";
 import BanListPanel from "../components/BanListPanel";
 import IdentityDossierModal from "../components/IdentityDossierModal";
 import IdentityInfoButton from "../components/IdentityInfoButton";
+import ManageShares from "../components/ManageShares";
 import MapPopularityPanel from "../components/MapPopularityPanel";
 import PlayerStatsChart from "../components/PlayerStatsChart";
 import TickRateChart from "../components/TickRateChart";
@@ -204,6 +205,7 @@ export default function ServerDetailPage() {
       console: true,
       tick_rate_history: false,
       tls_optional: false,
+      map_ranking: false,
     };
     const fromType = serverTypes.find((t) => t.id === serverType)?.features;
     return { ...defaults, ...fromType, ...status?.features };
@@ -579,7 +581,7 @@ export default function ServerDetailPage() {
 
   return (
     <div className="stack">
-      <div className="row between wrap">
+      <div className="row between wrap server-detail-header">
         <div className="row wrap" style={{ alignItems: "center" }}>
           <Link className="btn ghost" to={{ pathname: "/", search: backSearch }}>
             ← Back to overview
@@ -589,10 +591,18 @@ export default function ServerDetailPage() {
             Refresh
           </button>
         </div>
-        <div className={`pill ${status?.online ? "online" : "offline"}`}>
-          {status?.online ? "ONLINE" : "OFFLINE"}
-          {status?.ping_ms != null && status.online ? ` · ${status.ping_ms} ms` : ""}
-          {status?.from_cache && !status?.ping_ms ? " · cached" : ""}
+        <div className="row wrap server-detail-header-flags">
+          <ManageShares
+            key={validServerId}
+            serverId={validServerId}
+            mapAvailable={serverType === "palworld"}
+            mapRankingAvailable={features.map_ranking}
+          />
+          <div className={`pill ${status?.online ? "online" : "offline"}`}>
+            {status?.online ? "ONLINE" : "OFFLINE"}
+            {status?.ping_ms != null && status.online ? ` · ${status.ping_ms} ms` : ""}
+            {status?.from_cache && !status?.ping_ms ? " · cached" : ""}
+          </div>
         </div>
       </div>
 
@@ -652,7 +662,7 @@ export default function ServerDetailPage() {
         <PterodactylPanel serverId={validServerId} onChanged={refreshStatus} />
       )}
 
-      <PlayerStatsChart serverId={validServerId} showShare />
+      <PlayerStatsChart serverId={validServerId} />
 
       {/* Separate chart, not a second axis on the player one - tick rate and
           player count share no scale. */}
@@ -1016,8 +1026,8 @@ export default function ServerDetailPage() {
         </section>
       )}
 
-      {/* Map popularity needs A2S map identity on samples (Sandstorm). */}
-      {features.a2s_query && validServerId ? (
+      {/* Map popularity needs map-tagged samples (Sandstorm). */}
+      {features.map_ranking && validServerId ? (
         <MapPopularityPanel serverId={validServerId} />
       ) : null}
 

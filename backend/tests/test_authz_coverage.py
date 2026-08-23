@@ -31,6 +31,11 @@ PUBLIC_PATHS = {
     "/api/public/charts/{token}/stats",
     "/api/public/maps/{token}/meta",
     "/api/public/maps/{token}/world",
+    "/api/public/stats/{token}/meta",
+    "/api/public/stats/{token}/chart",
+    "/api/public/stats/{token}/roster",
+    "/api/public/stats/{token}/leaderboard",
+    "/api/public/stats/{token}/map-stats",
 }
 
 

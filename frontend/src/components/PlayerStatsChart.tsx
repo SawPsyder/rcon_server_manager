@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Area,
   AreaChart,
@@ -8,7 +8,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { api, PlayerStats, StatsRange } from "../api";
+import { api, ApiError, PlayerStats, StatsRange } from "../api";
 import { CHART_SYNC_ID, syncChartsByNearestTime } from "../lib/chartSync";
 
 const RANGES: { value: StatsRange; label: string }[] = [
@@ -24,14 +24,20 @@ const DEFAULT_REFRESH_MS = 60_000;
 type Props = {
   /** Admin (authenticated) chart for a server */
   serverId?: number | null;
-  /** Public share token (no login) */
+  /** Public count-only chart share token (no login, no names) */
   shareToken?: string | null;
+  /** Public stats-dashboard share token (names allowed) */
+  statsShareToken?: string | null;
   /** Dense layout for overview rows */
   compact?: boolean;
   /** Poll interval for data refresh (default 60s) */
   refreshMs?: number;
-  /** Show share link control (admin only) */
+  /** Show count-only chart share control (admin only) */
   showShare?: boolean;
+  /** Show stats-dashboard share control (admin only) */
+  showDashboardShare?: boolean;
+  /** Offer the map-ranking checkbox on the dashboard share */
+  mapRankingAvailable?: boolean;
   /** Strip card background/border (public embed / nobg) */
   plain?: boolean;
   /** Override chart plot height in px */
@@ -77,7 +83,7 @@ function ChartTooltip({
   active?: boolean;
   payload?: Array<{ payload?: ChartPoint; value?: number }>;
   label?: string;
-  /** Admin charts: show empty/missing-name hints. Public shares: count only. */
+  /** Empty/missing-name hints. Off for count-only public chart shares. */
   showNameHints?: boolean;
 }) {
   if (!active || !payload?.length) return null;
@@ -127,9 +133,12 @@ function ChartTooltip({
 export default function PlayerStatsChart({
   serverId = null,
   shareToken = null,
+  statsShareToken = null,
   compact = false,
   refreshMs = DEFAULT_REFRESH_MS,
   showShare = false,
+  showDashboardShare = false,
+  mapRankingAvailable = false,
   plain = false,
   height,
 }: Props) {
@@ -139,27 +148,41 @@ export default function PlayerStatsChart({
   const [loading, setLoading] = useState(false);
   const [shareBusy, setShareBusy] = useState(false);
   const [shareMsg, setShareMsg] = useState("");
+  const [dashBusy, setDashBusy] = useState(false);
+  const [dashMsg, setDashMsg] = useState("");
+  const [dashShared, setDashShared] = useState(false);
+  const [includeMapRanking, setIncludeMapRanking] = useState(false);
+  const dashProbeGen = useRef(0);
 
-  const hasSource = Boolean(shareToken) || (serverId != null && serverId > 0);
+  const hasSource =
+    Boolean(shareToken) ||
+    Boolean(statsShareToken) ||
+    (serverId != null && serverId > 0);
+  const loadGen = useRef(0);
 
   const load = useCallback(async () => {
     if (!hasSource) {
       setStats(null);
       return;
     }
+    const gen = ++loadGen.current;
     setLoading(true);
     setError("");
     try {
-      const data = shareToken
-        ? await api.publicChartStats(shareToken, range)
-        : await api.playerStats(serverId as number, range);
+      const data = statsShareToken
+        ? await api.publicStatsChart(statsShareToken, range)
+        : shareToken
+          ? await api.publicChartStats(shareToken, range)
+          : await api.playerStats(serverId as number, range);
+      if (gen !== loadGen.current) return;
       setStats(data);
     } catch (e) {
+      if (gen !== loadGen.current) return;
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setLoading(false);
+      if (gen === loadGen.current) setLoading(false);
     }
-  }, [hasSource, shareToken, serverId, range]);
+  }, [hasSource, shareToken, statsShareToken, serverId, range]);
 
   useEffect(() => {
     load();
@@ -170,6 +193,34 @@ export default function PlayerStatsChart({
     const t = window.setInterval(load, refreshMs);
     return () => window.clearInterval(t);
   }, [hasSource, refreshMs, load]);
+
+  useEffect(() => {
+    // ServerDetailPage stays mounted across /server/:id navigations, so the
+    // previous server's share state has to be cleared before probing.
+    setDashShared(false);
+    setIncludeMapRanking(false);
+    setDashMsg("");
+    if (!showDashboardShare || !serverId) return;
+    const gen = ++dashProbeGen.current;
+    api
+      .getStatsShare(serverId)
+      .then((share) => {
+        if (gen !== dashProbeGen.current) return;
+        setDashShared(true);
+        setIncludeMapRanking(Boolean(share.include_map_ranking));
+      })
+      .catch((err) => {
+        if (gen !== dashProbeGen.current) return;
+        if (err instanceof ApiError && err.status === 404) {
+          setDashShared(false);
+          return;
+        }
+        setDashMsg(err instanceof Error ? err.message : String(err));
+      });
+    return () => {
+      dashProbeGen.current += 1;
+    };
+  }, [showDashboardShare, serverId]);
 
   const onShare = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -210,6 +261,78 @@ export default function PlayerStatsChart({
     }
   };
 
+  const copyDashUrl = async (urlPath: string) => {
+    const url = `${window.location.origin}${urlPath}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setDashMsg("Dashboard link copied");
+    } catch {
+      setDashMsg(url);
+    }
+    window.setTimeout(() => setDashMsg(""), 4000);
+  };
+
+  const onShareDashboard = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!serverId || dashBusy) return;
+    setDashBusy(true);
+    setDashMsg("");
+    try {
+      // Undefined leaves the flag as stored: this button also re-copies the
+      // link of an existing share, and the probe may not have landed yet.
+      const share = await api.createStatsShare(
+        serverId,
+        mapRankingAvailable && includeMapRanking ? true : undefined
+      );
+      dashProbeGen.current += 1;
+      setDashShared(true);
+      setIncludeMapRanking(Boolean(share.include_map_ranking));
+      await copyDashUrl(share.url_path);
+    } catch (err) {
+      setDashMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDashBusy(false);
+    }
+  };
+
+  const onRevokeDashboard = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!serverId || dashBusy) return;
+    if (
+      !confirm(
+        "Revoke the public dashboard link? Anyone with it will lose access."
+      )
+    )
+      return;
+    setDashBusy(true);
+    setDashMsg("");
+    try {
+      await api.deleteStatsShare(serverId);
+      setDashShared(false);
+      setDashMsg("Dashboard share revoked");
+      window.setTimeout(() => setDashMsg(""), 3000);
+    } catch (err) {
+      setDashMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDashBusy(false);
+    }
+  };
+
+  const onToggleMapRanking = async (checked: boolean) => {
+    setIncludeMapRanking(checked);
+    if (!serverId || !dashShared || dashBusy) return;
+    setDashBusy(true);
+    try {
+      const share = await api.createStatsShare(serverId, checked);
+      setIncludeMapRanking(Boolean(share.include_map_ranking));
+    } catch (err) {
+      setIncludeMapRanking(!checked);
+      setDashMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDashBusy(false);
+    }
+  };
+
   const chartData = useMemo(
     () =>
       (stats?.points || []).map(
@@ -224,10 +347,10 @@ export default function PlayerStatsChart({
     [stats]
   );
 
-  const fillId = `playersFill-${shareToken || serverId || "none"}`;
+  const fillId = `playersFill-${statsShareToken || shareToken || serverId || "none"}`;
   const chartHeight =
     typeof height === "number" && height > 0 ? height : compact ? 160 : 280;
-  // Roster tooltips + missing-name hints only for authenticated admin charts
+  // Names on admin charts and the stats dashboard share; count-only shares stay nameless
   const showNameHints = !shareToken;
 
   if (!hasSource) {
@@ -268,7 +391,7 @@ export default function PlayerStatsChart({
                 className="btn small ghost"
                 disabled={shareBusy}
                 onClick={onShare}
-                title="Copy public chart link"
+                title="Copy public player-count chart link (no names)"
               >
                 Share
               </button>
@@ -282,6 +405,51 @@ export default function PlayerStatsChart({
                 Unshare
               </button>
               {shareMsg ? <span className="chart-share-msg muted">{shareMsg}</span> : null}
+            </div>
+          ) : null}
+          {showDashboardShare && serverId ? (
+            <div className="chart-share-controls" onClick={stopRowClick}>
+              <button
+                type="button"
+                className="btn small ghost"
+                disabled={dashBusy}
+                onClick={onShareDashboard}
+                title="Copy public dashboard link (chart, roster, top 25)"
+              >
+                Share dashboard
+              </button>
+              <button
+                type="button"
+                className="btn small ghost"
+                disabled={dashBusy}
+                onClick={onRevokeDashboard}
+                title="Revoke public dashboard link"
+              >
+                Unshare dashboard
+              </button>
+              {mapRankingAvailable ? (
+                <label
+                  className="toggle-switch"
+                  title="Include Sandstorm map popularity on the public dashboard"
+                >
+                  <span className="toggle-switch-label">Map ranking</span>
+                  <input
+                    type="checkbox"
+                    checked={includeMapRanking}
+                    disabled={dashBusy}
+                    onChange={(e) => onToggleMapRanking(e.target.checked)}
+                  />
+                  <span className="toggle-switch-track" aria-hidden>
+                    <span className="toggle-switch-thumb" />
+                  </span>
+                </label>
+              ) : null}
+              {dashShared ? (
+                <span className="muted" style={{ fontSize: "0.8rem" }}>
+                  Dashboard live
+                </span>
+              ) : null}
+              {dashMsg ? <span className="chart-share-msg muted">{dashMsg}</span> : null}
             </div>
           ) : null}
           <div

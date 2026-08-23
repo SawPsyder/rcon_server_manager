@@ -359,6 +359,41 @@ def run_migrations(engine: Engine) -> None:
                     conn.execute(text(s))
         logger.info("Created table map_shares (%s)", dialect)
 
+    # stats_shares: public cryptic stats-dashboard share tokens
+    if not _table_exists(engine, "stats_shares"):
+        if dialect == "postgresql":
+            ddl = """
+            CREATE TABLE stats_shares (
+                id SERIAL PRIMARY KEY,
+                token VARCHAR(64) NOT NULL,
+                server_id INTEGER NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+                created_at TIMESTAMPTZ NOT NULL,
+                include_map_ranking BOOLEAN NOT NULL DEFAULT FALSE,
+                CONSTRAINT uq_stats_share_server UNIQUE (server_id)
+            );
+            CREATE UNIQUE INDEX ix_stats_shares_token ON stats_shares (token);
+            """
+        else:
+            ddl = """
+            CREATE TABLE stats_shares (
+                id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                token VARCHAR(64) NOT NULL,
+                server_id INTEGER NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+                created_at DATETIME NOT NULL,
+                include_map_ranking BOOLEAN NOT NULL DEFAULT 0,
+                CONSTRAINT uq_stats_share_server UNIQUE (server_id)
+            );
+            CREATE UNIQUE INDEX ix_stats_shares_token ON stats_shares (token);
+            """
+        with engine.begin() as conn:
+            for stmt in ddl.strip().split(";"):
+                s = stmt.strip()
+                if s:
+                    conn.execute(text(s))
+        logger.info("Created table stats_shares (%s)", dialect)
+    elif "include_map_ranking" not in _table_columns(engine, "stats_shares"):
+        _add_column(engine, "stats_shares", "include_map_ranking BOOLEAN NOT NULL DEFAULT FALSE")
+
     # What was actually sent to the server. Needed to undo a ban on a platform
     # whose canonical identity drops the prefix (gdk_/xsx_ → xbox).
     if _table_exists(engine, "player_action_logs"):

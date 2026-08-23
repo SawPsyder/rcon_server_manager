@@ -83,8 +83,6 @@ export default function PalworldAdminPanel({ serverId, onChanged }: Props) {
   const [settingsFilter, setSettingsFilter] = useState("");
   const [mapSelection, setMapSelection] = useState<MapSelection>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
-  const [shareMsg, setShareMsg] = useState("");
-  const [shareBusy, setShareBusy] = useState(false);
   const rowRefs = useRef<Map<string, HTMLTableRowElement>>(new Map());
   const mapRef = useRef<PalworldWorldMapHandle>(null);
   // Native dblclick = click + click. Second click used to toggle selection off
@@ -101,43 +99,6 @@ export default function PalworldAdminPanel({ serverId, onChanged }: Props) {
     },
     []
   );
-
-  const onShareMap = useCallback(async () => {
-    if (shareBusy) return;
-    setShareBusy(true);
-    setShareMsg("");
-    try {
-      const share = await api.createMapShare(serverId);
-      const url = `${window.location.origin}${share.url_path}`;
-      try {
-        await navigator.clipboard.writeText(url);
-        setShareMsg("Public map link copied");
-      } catch {
-        setShareMsg(url);
-      }
-      window.setTimeout(() => setShareMsg(""), 4000);
-    } catch (err) {
-      setShareMsg(err instanceof Error ? err.message : String(err));
-    } finally {
-      setShareBusy(false);
-    }
-  }, [serverId, shareBusy]);
-
-  const onUnshareMap = useCallback(async () => {
-    if (shareBusy) return;
-    if (!confirm("Revoke the public map link? Anyone with it will lose access.")) return;
-    setShareBusy(true);
-    setShareMsg("");
-    try {
-      await api.deleteMapShare(serverId);
-      setShareMsg("Share revoked");
-      window.setTimeout(() => setShareMsg(""), 3000);
-    } catch (err) {
-      setShareMsg(err instanceof Error ? err.message : String(err));
-    } finally {
-      setShareBusy(false);
-    }
-  }, [serverId, shareBusy]);
 
   const openMapFullscreen = useCallback(() => {
     // Same tab — ServerMapPage has a “← Server” control to return.
@@ -447,33 +408,12 @@ export default function PalworldAdminPanel({ serverId, onChanged }: Props) {
                     <div className="chart-share-controls">
                       <button
                         type="button"
-                        className="btn small ghost"
-                        disabled={shareBusy}
-                        onClick={onShareMap}
-                        title="Copy a public full-screen map link (live layers)"
-                      >
-                        Share
-                      </button>
-                      <button
-                        type="button"
-                        className="btn small ghost"
-                        disabled={shareBusy}
-                        onClick={onUnshareMap}
-                        title="Revoke the public map link"
-                      >
-                        Unshare
-                      </button>
-                      <button
-                        type="button"
                         className="btn small"
                         onClick={openMapFullscreen}
                         title="Open the map full screen (use ← Server to return)"
                       >
                         Full screen
                       </button>
-                      {shareMsg ? (
-                        <span className="chart-share-msg muted">{shareMsg}</span>
-                      ) : null}
                     </div>
                   }
                 />

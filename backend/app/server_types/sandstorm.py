@@ -348,6 +348,7 @@ class SandstormAdapter(DefaultAdapter):
             ban_list=True,
             admin_say=True,
             a2s_query=True,
+            map_ranking=True,
         ),
         quick_buttons=QUICK_BUTTONS,
         secret_label="RCON password",

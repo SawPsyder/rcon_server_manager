@@ -267,7 +267,7 @@ function Write-ApiLauncher {
     "set `"PUBLIC_BASE_URL=$(Escape-CmdSetValue $env:PUBLIC_BASE_URL)`""
     "set `"PYTHONPATH=$(Escape-CmdSetValue $env:PYTHONPATH)`""
     "cd /d `"$(Escape-CmdSetValue $root)`""
-    "`"$(Escape-CmdSetValue $py)`" -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8080 --app-dir backend 1>`"$(Escape-CmdSetValue $apiOutLog)`" 2>`"$(Escape-CmdSetValue $apiErrLog)`""
+    "`"$(Escape-CmdSetValue $py)`" -m uvicorn app.main:app --reload --reload-dir backend --host 127.0.0.1 --port 8080 --app-dir backend --timeout-keep-alive 75 1>`"$(Escape-CmdSetValue $apiOutLog)`" 2>`"$(Escape-CmdSetValue $apiErrLog)`""
   )
   Set-Content -Path $Path -Value ($lines -join "`r`n") -Encoding ascii
 }

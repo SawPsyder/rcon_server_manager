@@ -12,6 +12,7 @@ import SettingsPage from "./pages/SettingsPage";
 import ServerMapPage from "./pages/ServerMapPage";
 import SharedChartPage from "./pages/SharedChartPage";
 import SharedMapPage from "./pages/SharedMapPage";
+import SharedStatsPage from "./pages/SharedStatsPage";
 import SchedulesPage from "./pages/SchedulesPage";
 import UsersPage from "./pages/UsersPage";
 
@@ -57,6 +58,7 @@ export default function App() {
       {/* Public share - no session required */}
       <Route path="/share/c/:token" element={<SharedChartPage />} />
       <Route path="/share/m/:token" element={<SharedMapPage />} />
+      <Route path="/share/s/:token" element={<SharedStatsPage />} />
       {/* Invite and reset links land here before the user has an account */}
       <Route path="/invite/:token" element={<ResetPasswordPage invite />} />
       <Route path="/reset/:token" element={<ResetPasswordPage />} />

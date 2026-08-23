@@ -47,6 +47,8 @@ class ServerFeatures:
     tick_rate_history: bool = False
     # HTTP or HTTPS both possible (reverse proxy), so offer the scheme toggle
     tls_optional: bool = False
+    # Player-weighted map popularity from map-tagged samples (Sandstorm A2S)
+    map_ranking: bool = False
 
     def to_dict(self) -> dict[str, bool]:
         return asdict(self)

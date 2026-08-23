@@ -16,7 +16,7 @@ from app.services.map_stats import (
     DEFAULT_MIN_ACTIVE_MINUTES,
     aggregate_map_stats,
 )
-from app.services.roster import roster_from_json, roster_names
+from app.services.roster import looks_like_identity, roster_from_json, roster_names
 
 router = APIRouter(prefix="/api/servers", tags=["stats"])
 
@@ -76,6 +76,28 @@ class PublicPlayerStatsOut(BaseModel):
     from_time: datetime
     to_time: datetime
     points: list[PublicPlayerStatPoint]
+    current_players: int | None = None
+    peak_players: int | None = None
+    avg_players: float | None = None
+
+
+class PublicNamedPlayerStatPoint(BaseModel):
+    """Public stats-dashboard point: counts plus display names, no ids."""
+
+    t: datetime
+    players: float
+    max_players: float
+    online: bool
+    player_names: list[str] = Field(default_factory=list)
+
+
+class PublicNamedPlayerStatsOut(BaseModel):
+    """Public dashboard chart: names allowed, still no server_id or tick rate."""
+
+    range: str
+    from_time: datetime
+    to_time: datetime
+    points: list[PublicNamedPlayerStatPoint]
     current_players: int | None = None
     peak_players: int | None = None
     avg_players: float | None = None
@@ -203,6 +225,30 @@ def to_public_stats(full: PlayerStatsOut) -> PublicPlayerStatsOut:
     )
 
 
+def to_named_public_stats(full: PlayerStatsOut) -> PublicNamedPlayerStatsOut:
+    """Public dashboard chart: display names only, no server_id or tick rate."""
+    return PublicNamedPlayerStatsOut(
+        range=full.range,
+        from_time=full.from_time,
+        to_time=full.to_time,
+        points=[
+            PublicNamedPlayerStatPoint(
+                t=p.t,
+                players=p.players,
+                max_players=p.max_players,
+                online=p.online,
+                player_names=[
+                    n for n in (p.player_names or []) if not looks_like_identity(n)
+                ],
+            )
+            for p in full.points
+        ],
+        current_players=full.current_players,
+        peak_players=full.peak_players,
+        avg_players=full.avg_players,
+    )
+
+
 @router.get("/{server_id}/player-stats", response_model=PlayerStatsOut)
 def player_stats(
     server_id: int,
@@ -253,36 +299,25 @@ def _alias_lookup(db: Session, server: Server) -> dict[str, str]:
     return out
 
 
-@router.get("/{server_id}/map-stats", response_model=MapStatsOut)
-def map_stats(
-    server_id: int,
-    range: str = Query(default="7d", pattern="^(24h|7d|30d|180d|1y)$"),
-    combine_gamemodes: bool = Query(default=False),
-    min_active_minutes: float = Query(
-        default=DEFAULT_MIN_ACTIVE_MINUTES,
-        ge=0,
-        le=24 * 60,
-    ),
-    db: Session = Depends(get_db),
+def build_map_stats(
+    db: Session,
+    server: Server,
+    range_key: str,
+    *,
+    combine_gamemodes: bool = False,
+    min_active_minutes: float = DEFAULT_MIN_ACTIVE_MINUTES,
 ) -> MapStatsOut:
-    """
-    Player-weighted map popularity for the selected window.
-
-    Empty samples are excluded. Default sort prefers maps with at least
-    ``min_active_minutes`` of non-empty exposure, ranked by avg concurrent
-    players (not cycle frequency or admin travel).
-    """
-    if range not in RANGE_DELTAS:
+    """Shared builder for admin and public map-ranking endpoints."""
+    if range_key not in RANGE_DELTAS:
         raise HTTPException(status_code=400, detail="Invalid range")
 
-    server = get_server_or_404(db, server_id)
     now = datetime.now(timezone.utc)
-    from_time = now - RANGE_DELTAS[range]
+    from_time = now - RANGE_DELTAS[range_key]
 
     rows = (
         db.query(PlayerCountSample)
         .filter(
-            PlayerCountSample.server_id == server_id,
+            PlayerCountSample.server_id == server.id,
             PlayerCountSample.recorded_at >= from_time,
             PlayerCountSample.recorded_at <= now,
         )
@@ -292,8 +327,8 @@ def map_stats(
 
     result = aggregate_map_stats(
         rows,
-        server_id=server_id,
-        range_key=range,
+        server_id=server.id,
+        range_key=range_key,
         from_time=from_time,
         to_time=now,
         combine_gamemodes=combine_gamemodes,
@@ -323,4 +358,33 @@ def map_stats(
             )
             for r in result.rows
         ],
+    )
+
+
+@router.get("/{server_id}/map-stats", response_model=MapStatsOut)
+def map_stats(
+    server_id: int,
+    range: str = Query(default="7d", pattern="^(24h|7d|30d|180d|1y)$"),
+    combine_gamemodes: bool = Query(default=False),
+    min_active_minutes: float = Query(
+        default=DEFAULT_MIN_ACTIVE_MINUTES,
+        ge=0,
+        le=24 * 60,
+    ),
+    db: Session = Depends(get_db),
+) -> MapStatsOut:
+    """
+    Player-weighted map popularity for the selected window.
+
+    Empty samples are excluded. Default sort prefers maps with at least
+    ``min_active_minutes`` of non-empty exposure, ranked by avg concurrent
+    players (not cycle frequency or admin travel).
+    """
+    server = get_server_or_404(db, server_id)
+    return build_map_stats(
+        db,
+        server,
+        range,
+        combine_gamemodes=combine_gamemodes,
+        min_active_minutes=min_active_minutes,
     )

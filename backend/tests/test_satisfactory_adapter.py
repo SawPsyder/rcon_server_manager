@@ -93,6 +93,7 @@ def test_registered_with_expected_capabilities():
     assert info.features.admin_say is False
     assert info.features.map_travel is False
     assert info.features.a2s_query is False
+    assert info.features.map_ranking is False
     assert info.features.admin_api is True
     assert info.features.console is False
     assert info.features.tick_rate_history is True
