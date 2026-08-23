@@ -45,6 +45,7 @@ def test_capabilities_unchanged():
     assert features.perm_ban is True
     assert features.admin_say is True
     assert features.a2s_query is True
+    assert features.map_ranking is True
     # Sandstorm's listbans is the reason ban_list exists; it must stay on
     assert features.ban_list is True
     # New flags must not silently switch a game into another type's admin panel

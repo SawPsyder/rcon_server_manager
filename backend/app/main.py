@@ -22,7 +22,9 @@ from app.api import (
     servers,
     schedules,
     settings,
+    shares,
     stats,
+    stats_share,
     status,
     users,
 )
@@ -70,6 +72,9 @@ app.include_router(chart_share.admin_router, dependencies=SCOPED)
 app.include_router(chart_share.public_router)  # public share links
 app.include_router(map_share.admin_router, dependencies=SCOPED)
 app.include_router(map_share.public_router)  # public share links
+app.include_router(stats_share.admin_router, dependencies=SCOPED)
+app.include_router(stats_share.public_router)  # public share links
+app.include_router(shares.router, dependencies=SCOPED)
 app.include_router(rcon.router, dependencies=SCOPED)
 app.include_router(maps.router, dependencies=AUTHED)
 app.include_router(settings.router, dependencies=AUTHED)

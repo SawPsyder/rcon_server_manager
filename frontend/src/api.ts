@@ -20,6 +20,8 @@ export type ServerFeatures = {
   tick_rate_history: boolean;
   /** HTTP or HTTPS both possible (reverse proxy), so offer the scheme toggle. */
   tls_optional: boolean;
+  /** Player-weighted map popularity from map-tagged samples (Sandstorm). */
+  map_ranking: boolean;
 };
 
 export type QuickButton = {
@@ -622,7 +624,8 @@ export type MapStatRow = {
 };
 
 export type MapStats = {
-  server_id: number;
+  /** Present on admin API only; omitted from public stats shares. */
+  server_id?: number;
   range: StatsRange;
   from_time: string;
   to_time: string;
@@ -654,6 +657,68 @@ export type PublicMapMeta = {
   token: string;
   server_name: string;
   server_type: string;
+};
+
+export type StatsShare = {
+  token: string;
+  url_path: string;
+  created_at: string;
+  include_map_ranking: boolean;
+};
+
+export type ServerShares = {
+  chart: ChartShare | null;
+  stats: StatsShare | null;
+  map: MapShare | null;
+  map_available: boolean;
+  map_ranking_available: boolean;
+};
+
+export type PublicStatsFeatures = {
+  player_score: boolean;
+  map_ranking: boolean;
+  structured_player_list: boolean;
+};
+
+export type PublicStatsMeta = {
+  token: string;
+  server_name: string;
+  server_type: string;
+  include_map_ranking: boolean;
+  features: PublicStatsFeatures;
+};
+
+export type PublicRosterPlayer = {
+  name: string;
+  score: number;
+  extra?: Record<string, string | number | boolean | null> | null;
+  session_seconds: number;
+  session_pretty: string;
+  total_seconds: number;
+  total_pretty: string;
+  visit_count: number;
+  rank: number | null;
+  ranked_players: number;
+};
+
+export type PublicRoster = {
+  players: PublicRosterPlayer[];
+};
+
+export type PublicLeaderboardRow = {
+  rank: number | null;
+  ranked_players: number;
+  display_name: string;
+  total_seconds: number;
+  total_pretty: string;
+  visit_count: number;
+  last_seen_pretty: string;
+  online: boolean;
+};
+
+export type PublicLeaderboard = {
+  ranked_players: number;
+  players: PublicLeaderboardRow[];
 };
 
 export type CurrentUser = {
@@ -1240,6 +1305,8 @@ export const api = {
     return request<MapStats>(`/api/servers/${id}/map-stats?${q.toString()}`);
   },
 
+  listServerShares: (id: number) =>
+    request<ServerShares>(`/api/servers/${id}/shares`),
   createChartShare: (id: number) =>
     request<ChartShare>(`/api/servers/${id}/chart-share`, { method: "POST" }),
   getChartShare: (id: number) => request<ChartShare>(`/api/servers/${id}/chart-share`),
@@ -1251,6 +1318,46 @@ export const api = {
     request<PlayerStats>(
       `/api/public/charts/${encodeURIComponent(token)}/stats?range=${range}`
     ),
+
+  /** Omit `includeMapRanking` to create-or-fetch without touching the flag. */
+  createStatsShare: (id: number, includeMapRanking?: boolean) =>
+    request<StatsShare>(`/api/servers/${id}/stats-share`, {
+      method: "POST",
+      body: JSON.stringify(
+        includeMapRanking === undefined
+          ? {}
+          : { include_map_ranking: includeMapRanking }
+      ),
+    }),
+  getStatsShare: (id: number) => request<StatsShare>(`/api/servers/${id}/stats-share`),
+  deleteStatsShare: (id: number) =>
+    request<void>(`/api/servers/${id}/stats-share`, { method: "DELETE" }),
+  publicStatsMeta: (token: string) =>
+    request<PublicStatsMeta>(`/api/public/stats/${encodeURIComponent(token)}/meta`),
+  publicStatsChart: (token: string, range: StatsRange = "24h") =>
+    request<PlayerStats>(
+      `/api/public/stats/${encodeURIComponent(token)}/chart?range=${range}`
+    ),
+  publicStatsRoster: (token: string) =>
+    request<PublicRoster>(`/api/public/stats/${encodeURIComponent(token)}/roster`),
+  publicStatsLeaderboard: (token: string) =>
+    request<PublicLeaderboard>(
+      `/api/public/stats/${encodeURIComponent(token)}/leaderboard`
+    ),
+  publicStatsMapStats: (
+    token: string,
+    range: StatsRange = "7d",
+    opts?: { combineGamemodes?: boolean; minActiveMinutes?: number }
+  ) => {
+    const q = new URLSearchParams({ range });
+    if (opts?.combineGamemodes) q.set("combine_gamemodes", "true");
+    if (opts?.minActiveMinutes != null) {
+      q.set("min_active_minutes", String(opts.minActiveMinutes));
+    }
+    return request<MapStats>(
+      `/api/public/stats/${encodeURIComponent(token)}/map-stats?${q.toString()}`
+    );
+  },
 
   createMapShare: (id: number) =>
     request<MapShare>(`/api/servers/${id}/map-share`, { method: "POST" }),

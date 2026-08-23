@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, MapStats, StatsRange } from "../api";
 
 const RANGES: { value: StatsRange; label: string }[] = [
@@ -12,7 +12,9 @@ const RANGES: { value: StatsRange; label: string }[] = [
 const DEFAULT_REFRESH_MS = 60_000;
 
 type Props = {
-  serverId: number;
+  serverId?: number;
+  /** Public stats-dashboard share token (no login) */
+  statsShareToken?: string | null;
   refreshMs?: number;
 };
 
@@ -25,6 +27,7 @@ function formatMinutes(n: number): string {
 
 export default function MapPopularityPanel({
   serverId,
+  statsShareToken = null,
   refreshMs = DEFAULT_REFRESH_MS,
 }: Props) {
   const [range, setRange] = useState<StatsRange>("7d");
@@ -32,31 +35,41 @@ export default function MapPopularityPanel({
   const [stats, setStats] = useState<MapStats | null>(null);
   const [error, setError] = useState("");
 
+  const hasSource = Boolean(statsShareToken) || Boolean(serverId);
+  const loadGen = useRef(0);
+
   const load = useCallback(async () => {
-    if (!serverId) {
+    if (!hasSource) {
       setStats(null);
       return;
     }
+    const gen = ++loadGen.current;
     setError("");
     try {
-      const data = await api.mapStats(serverId, range, {
-        combineGamemodes: combineModes,
-      });
+      const data = statsShareToken
+        ? await api.publicStatsMapStats(statsShareToken, range, {
+            combineGamemodes: combineModes,
+          })
+        : await api.mapStats(serverId as number, range, {
+            combineGamemodes: combineModes,
+          });
+      if (gen !== loadGen.current) return;
       setStats(data);
     } catch (e) {
+      if (gen !== loadGen.current) return;
       setError(e instanceof Error ? e.message : String(e));
     }
-  }, [serverId, range, combineModes]);
+  }, [hasSource, statsShareToken, serverId, range, combineModes]);
 
   useEffect(() => {
     load();
   }, [load]);
 
   useEffect(() => {
-    if (!serverId || refreshMs <= 0) return;
+    if (!hasSource || refreshMs <= 0) return;
     const t = window.setInterval(load, refreshMs);
     return () => window.clearInterval(t);
-  }, [serverId, refreshMs, load]);
+  }, [hasSource, refreshMs, load]);
 
   const rows = stats?.rows ?? [];
   const maxAvg = Math.max(0, ...rows.map((r) => r.avg_players));

@@ -978,6 +978,12 @@ tbody tr.selected {
   letter-spacing: -0.02em;
 }
 
+.shared-stats-page {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
 /* Public share embed options: ?nobg=1 / ?notitle=1 / ?width=…&height=… */
 html.shared-embed-plain,
 body.shared-embed-plain {
@@ -1076,6 +1082,93 @@ body.shared-embed-plain {
   margin: 0;
   font-size: 1.25rem;
   font-weight: 700;
+}
+
+.server-detail-header {
+  position: relative;
+}
+
+.server-detail-header-flags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.manage-shares-popover {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 0.3rem);
+  z-index: 50;
+  width: 22rem;
+  max-width: min(22rem, calc(100vw - 1.5rem));
+  padding: 0.7rem 0.75rem 0.85rem;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.manage-shares-title {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+
+.manage-shares-kind {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.manage-shares-kind + .manage-shares-kind {
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--border);
+}
+
+.manage-shares-kind-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.45rem 0.6rem;
+}
+
+.manage-shares-kind-name {
+  font-weight: 650;
+  font-size: 0.88rem;
+}
+
+.manage-shares-kind-desc {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--muted);
+  line-height: 1.35;
+}
+
+.manage-shares-kind-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.manage-shares-live {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ok);
+}
+
+.manage-shares-msg {
+  font-size: 0.78rem;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 code.steam-id {

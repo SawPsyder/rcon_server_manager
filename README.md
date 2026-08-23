@@ -18,6 +18,8 @@ A self-hosted **web admin dashboard** for managing game servers from one place.
 - Manage multiple game servers from one UI
 - Live status and automatic refresh
 - Player-count history with public chart share links
+- Public stats dashboard share (live roster, top 25, optional Sandstorm map ranking)
+- Server-detail manage-shares popover next to the Online flag (chart, dashboard, Palworld map)
 - Multi-server overview
 - Encrypted server credentials at rest
 - Optional Steam persona name lookup

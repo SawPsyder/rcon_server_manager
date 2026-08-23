@@ -379,6 +379,7 @@ class ServerFeaturesOut(BaseModel):
     console: bool = True
     tick_rate_history: bool = False
     tls_optional: bool = False
+    map_ranking: bool = False
 
 
 class QuickButtonOut(BaseModel):

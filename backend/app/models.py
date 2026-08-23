@@ -295,6 +295,29 @@ class MapShare(Base):
     server: Mapped[Server] = relationship()
 
 
+class StatsShare(Base):
+    """Public unguessable share token for a server stats dashboard.
+
+    Separate from ChartShare (count-only embed) and MapShare (Palworld live
+    overlay). One row per server; include_map_ranking is ignored unless the
+    server type advertises features.map_ranking.
+    """
+
+    __tablename__ = "stats_shares"
+    __table_args__ = (
+        UniqueConstraint("server_id", name="uq_stats_share_server"),
+        Index("ix_stats_shares_token", "token", unique=True),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    token: Mapped[str] = mapped_column(String(64), nullable=False)
+    server_id: Mapped[int] = mapped_column(ForeignKey("servers.id", ondelete="CASCADE"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    include_map_ranking: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+    server: Mapped[Server] = relationship()
+
+
 class PlayerServerStats(Base):
     """
     Per-player presence stats for a game server, derived from continuous sampling.
