@@ -5,12 +5,12 @@ import {
   LineChart,
   ReferenceLine,
   ResponsiveContainer,
-  Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
 import { api, PlayerStats, StatsRange } from "../api";
 import { CHART_SYNC_ID, syncChartsByNearestTime } from "../lib/chartSync";
+import { BoundedTooltip } from "../lib/chartTooltip";
 
 const RANGES: { value: StatsRange; label: string }[] = [
   { value: "24h", label: "24h" },
@@ -247,7 +247,7 @@ export default function TickRateChart({
                   (dataMax: number) => Math.max(target, Math.ceil(dataMax || 0)),
                 ]}
               />
-              <Tooltip
+              <BoundedTooltip
                 content={<TickTooltip target={target} unit={unit} />}
                 cursor={{ stroke: LINE, strokeWidth: 1, strokeOpacity: 0.45 }}
               />
