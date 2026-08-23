@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useParams } from "react-router-dom";
+import { useParams, useSearchParams } from "react-router-dom";
 import {
   api,
   ApiError,
@@ -12,6 +12,22 @@ import PlayerStatsChart from "../components/PlayerStatsChart";
 
 const ROSTER_REFRESH_MS = 60_000;
 const CHART_REFRESH_MS = 5 * 60_000;
+
+/**
+ * Public stats-dashboard share query options (all optional):
+ *
+ *   nobg=1     Transparent page / html / body background (embed-friendly)
+ *   notitle=1  Hide the server name heading
+ */
+
+function flagEnabled(params: URLSearchParams, name: string): boolean {
+  if (!params.has(name)) return false;
+  const raw = params.get(name);
+  if (raw == null || raw.trim() === "") return true;
+  const v = raw.trim().toLowerCase();
+  if (v === "0" || v === "false" || v === "no" || v === "off") return false;
+  return v === "1" || v === "true" || v === "yes" || v === "on";
+}
 
 function extraLabel(key: string): string {
   const known: Record<string, string> = {
@@ -37,12 +53,41 @@ function rankClass(rank: number | null | undefined): string {
 
 export default function SharedStatsPage() {
   const { token } = useParams<{ token: string }>();
+  const [searchParams] = useSearchParams();
   const [meta, setMeta] = useState<PublicStatsMeta | null>(null);
   const [roster, setRoster] = useState<PublicRosterPlayer[]>([]);
   const [board, setBoard] = useState<PublicLeaderboard | null>(null);
   const [error, setError] = useState("");
   const [missing, setMissing] = useState(false);
   const [loading, setLoading] = useState(true);
+
+  const hideTitle =
+    flagEnabled(searchParams, "notitle") || flagEnabled(searchParams, "no_title");
+  const plain =
+    flagEnabled(searchParams, "nobg") ||
+    flagEnabled(searchParams, "no_bg") ||
+    flagEnabled(searchParams, "plain");
+
+  const pageClass = [
+    "shared-chart-page",
+    "shared-stats-page",
+    plain ? "shared-chart-plain" : "",
+    hideTitle ? "shared-chart-no-title" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  useEffect(() => {
+    if (!plain) return;
+    const root = document.documentElement;
+    const body = document.body;
+    root.classList.add("shared-embed-plain");
+    body.classList.add("shared-embed-plain");
+    return () => {
+      root.classList.remove("shared-embed-plain");
+      body.classList.remove("shared-embed-plain");
+    };
+  }, [plain]);
 
   const extraKeys = useMemo(() => {
     const keys: string[] = [];
@@ -133,7 +178,7 @@ export default function SharedStatsPage() {
 
   if (!token) {
     return (
-      <div className="shared-chart-page shared-stats-page">
+      <div className={pageClass}>
         <div className="card">Invalid link</div>
       </div>
     );
@@ -141,7 +186,7 @@ export default function SharedStatsPage() {
 
   if (loading) {
     return (
-      <div className="shared-chart-page shared-stats-page">
+      <div className={pageClass}>
         <div className="center-screen" style={{ minHeight: "40vh" }}>
           <div className="spinner" />
         </div>
@@ -151,7 +196,7 @@ export default function SharedStatsPage() {
 
   if (error && !meta) {
     return (
-      <div className="shared-chart-page shared-stats-page">
+      <div className={pageClass}>
         <div className="card">
           <h1 className="shared-chart-title">Unavailable</h1>
           <p className="muted" style={{ margin: 0 }}>
@@ -179,7 +224,7 @@ export default function SharedStatsPage() {
   const showMaps = Boolean(meta?.include_map_ranking && meta?.features.map_ranking);
 
   return (
-    <div className="shared-chart-page shared-stats-page">
+    <div className={pageClass}>
       <header className="shared-chart-header">
         <h1 className="shared-chart-title">{meta?.server_name || "Server"}</h1>
       </header>

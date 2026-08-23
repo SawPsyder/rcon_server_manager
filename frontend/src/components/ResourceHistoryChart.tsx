@@ -5,12 +5,12 @@ import {
   Line,
   LineChart,
   ResponsiveContainer,
-  Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
 import { api, PterodactylHistory, StatsRange } from "../api";
 import { CHART_SYNC_ID, syncChartsByNearestTime } from "../lib/chartSync";
+import { BoundedTooltip } from "../lib/chartTooltip";
 
 const RANGES: { value: StatsRange; label: string }[] = [
   { value: "24h", label: "24h" },
@@ -323,7 +323,7 @@ export default function ResourceHistoryChart({
                 unit="%"
                 domain={[0, (dataMax: number) => Math.max(100, Math.ceil(dataMax || 0))]}
               />
-              <Tooltip
+              <BoundedTooltip
                 content={<ResourceTooltip cpuIsPercent={cpuIsPercent} />}
                 cursor={{ stroke: CPU_LINE, strokeWidth: 1, strokeOpacity: 0.45 }}
               />

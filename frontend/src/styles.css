@@ -824,6 +824,8 @@ tbody tr.selected {
   color: var(--text);
   min-width: 160px;
   max-width: min(420px, 85vw);
+  max-height: min(280px, 70vh);
+  overflow-y: auto;
   box-shadow:
     0 12px 32px rgba(0, 0, 0, 0.45),
     0 0 0 1px rgba(255, 255, 255, 0.03) inset;
@@ -988,6 +990,7 @@ tbody tr.selected {
 html.shared-embed-plain,
 body.shared-embed-plain {
   background: transparent !important;
+  background-image: none !important;
   min-height: 0;
 }
 

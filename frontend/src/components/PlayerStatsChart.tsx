@@ -4,12 +4,12 @@ import {
   AreaChart,
   CartesianGrid,
   ResponsiveContainer,
-  Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
 import { api, ApiError, PlayerStats, StatsRange } from "../api";
 import { CHART_SYNC_ID, syncChartsByNearestTime } from "../lib/chartSync";
+import { BoundedTooltip } from "../lib/chartTooltip";
 
 const RANGES: { value: StatsRange; label: string }[] = [
   { value: "24h", label: "24h" },
@@ -524,11 +524,9 @@ export default function PlayerStatsChart({
                 tick={{ fill: "#93a1b5", fontSize: 11 }}
                 domain={[0, (dataMax: number) => Math.max(1, Math.ceil(dataMax))]}
               />
-              <Tooltip
+              <BoundedTooltip
                 content={<ChartTooltip showNameHints={showNameHints} />}
                 cursor={{ stroke: "#e8a23a", strokeWidth: 1, strokeOpacity: 0.45 }}
-                allowEscapeViewBox={{ x: true, y: true }}
-                wrapperStyle={{ zIndex: 20, outline: "none" }}
               />
               <Area
                 type="monotone"
