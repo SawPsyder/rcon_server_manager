@@ -1,4 +1,6 @@
 **/.git
+**/.dev-logs
+**/*.log
 **/.github
 **/.venv
 **/venv
@@ -13,6 +15,7 @@
 **/.env
 **/.env.*
 **/.encryption_key
+**/.dev_session_key
 **/data
 **/*.db
 **/*.sqlite
@@ -27,6 +30,10 @@ _isrt_src/**
 # Frontend build artifacts (built in Docker stage)
 frontend/dist
 frontend/node_modules
+frontend/test-results
+frontend/playwright-report
+frontend/e2e
+frontend/playwright.config.ts
 backend/app/static
 
 # Docs / tooling not needed in runtime image

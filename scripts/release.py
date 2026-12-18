@@ -30,13 +30,16 @@ import argparse
 import re
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 README_PATH = REPO_ROOT / "README.md"
-TAG_RE = re.compile(r"^v(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)(?P<pre>.*)?$")
+TAG_RE = re.compile(
+    r"^v(?P<major>0|[1-9][0-9]*)\.(?P<minor>0|[1-9][0-9]*)\.(?P<patch>0|[1-9][0-9]*)"
+    r"(?P<pre>-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
+)
 CONVENTIONAL = re.compile(
     r"^(?P<type>feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)"
     r"(?:\((?P<scope>[^)]+)\))?(?P<breaking>!)?:\s*(?P<subject>.+)$",
@@ -69,13 +72,18 @@ def run(
         print(f"[dry-run] $ {pretty}")
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
     print(f"$ {pretty}")
-    result = subprocess.run(
-        args,
-        cwd=cwd,
-        text=True,
-        capture_output=capture,
-        check=False,
-    )
+    try:
+        result = subprocess.run(
+            args,
+            cwd=cwd,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            capture_output=capture,
+            check=False,
+        )
+    except OSError as exc:
+        raise CmdError(f"Could not run {args[0]}: {exc}") from exc
     if check and result.returncode != 0:
         err = (result.stderr or result.stdout or "").strip()
         raise CmdError(f"Command failed ({result.returncode}): {pretty}\n{err}")
@@ -104,6 +112,11 @@ class Version:
         m = TAG_RE.match(tag.strip())
         if not m:
             return None
+        if m["pre"] and any(
+            part.isdigit() and len(part) > 1 and part.startswith("0")
+            for part in m["pre"][1:].split(".")
+        ):
+            return None
         return cls(
             major=int(m.group("major")),
             minor=int(m.group("minor")),
@@ -113,6 +126,15 @@ class Version:
 
     def tag(self) -> str:
         return f"v{self.major}.{self.minor}.{self.patch}{self.pre}"
+
+    def precedence(self) -> tuple:
+        # Git's version sort can put v1.0.0-rc.2 ahead of v1.0.0. SemVer
+        # puts the final release first and compares numeric parts as numbers.
+        parts = tuple(
+            (0, int(part)) if part.isdigit() else (1, part)
+            for part in self.pre.removeprefix("-").split(".")
+        )
+        return (self.major, self.minor, self.patch, not self.pre, parts)
 
     def bump(self, kind: str) -> Version:
         if kind == "major":
@@ -242,15 +264,9 @@ def working_tree_clean() -> bool:
 
 
 def list_version_tags() -> list[str]:
-    out = git("tag", "--list", "v*", "--sort=-v:refname")
-    if not out:
-        return []
-    tags = []
-    for line in out.splitlines():
-        t = line.strip()
-        if Version.parse(t):
-            tags.append(t)
-    return tags
+    out = git("tag", "--list", "v*")
+    versions = [v for tag in out.splitlines() if (v := Version.parse(tag))]
+    return [v.tag() for v in sorted(versions, key=Version.precedence, reverse=True)]
 
 
 def last_release_tag() -> str | None:
@@ -262,7 +278,7 @@ def commits_since_range(rev_range: str) -> list[Commit]:
     """Commits in a git rev range (e.g. v0.1.0..origin/develop)."""
     # %x1f unit sep, %x1e record sep
     fmt = "%H%x1f%s%x1f%b%x1e"
-    out = git("log", rev_range, f"--format={fmt}", check=False)
+    out = git("log", rev_range, f"--format={fmt}")
     if not out:
         return []
     commits: list[Commit] = []
@@ -293,10 +309,11 @@ def analyse(
     bump: str | None = None,
     base: str = "develop",
     *,
-    update_working_copy: bool = True,
+    update_working_copy: bool = False,
 ) -> Analysis:
     ensure_repo()
-    run(["git", "fetch", "origin", "--tags", "--prune"], check=False)
+    if update_working_copy:
+        run(["git", "fetch", "origin", "--tags", "--prune"])
 
     last = last_release_tag()
     last_ver = Version.parse(last) if last else None
@@ -310,13 +327,16 @@ def analyse(
     local_tip = bool(git("rev-parse", "--verify", base, check=False))
     if local_tip:
         if update_working_copy:
-            git("checkout", base, check=False)
-            run(["git", "pull", "--ff-only", "origin", base], check=False)
+            git("checkout", base)
+            if has_remote:
+                run(["git", "pull", "--ff-only", "origin", base])
         tip = base
     elif has_remote:
+        if update_working_copy:
+            git("checkout", "--track", remote_tip)
         tip = remote_tip
     else:
-        tip = "HEAD"
+        raise CmdError(f"Branch not found: {base}")
 
     if last:
         rev_range = f"{last}..{tip}"
@@ -382,7 +402,7 @@ def resolve_version(a: Analysis, bump: str | None, version: str | None) -> Versi
 
 
 def cmd_analyse(args: argparse.Namespace) -> int:
-    a = analyse(bump=args.bump, base=args.develop_branch, update_working_copy=True)
+    a = analyse(bump=args.bump, base=args.develop_branch)
     chosen = resolve_version(a, args.bump, args.version)
     print_analysis(a, chosen)
     return 0
@@ -442,14 +462,14 @@ def apply_readme_feature_update(
 def cmd_update_readme(args: argparse.Namespace) -> int:
     """Standalone: preview or apply feature bullets from commits since last tag."""
     ensure_repo()
+    if not args.dry_run and not working_tree_clean():
+        raise CmdError("Working tree is not clean. Commit or stash first.")
     a = analyse(
         bump=None,
         base=args.develop_branch,
         update_working_copy=not args.dry_run,
     )
     print_analysis(a)
-    if not working_tree_clean() and not args.dry_run:
-        raise CmdError("Working tree is not clean. Commit or stash first.")
     added = apply_readme_feature_update(a, dry_run=args.dry_run)
     if args.dry_run or not added:
         return 0
@@ -490,7 +510,7 @@ def cmd_release(args: argparse.Namespace) -> int:
         raise CmdError("No commits since last release. Use --allow-empty to force.")
 
     existing = git("tag", "--list", new_tag)
-    if existing and not dry:
+    if existing:
         raise CmdError(f"Tag already exists: {new_tag}")
 
     if not confirm(
@@ -511,7 +531,7 @@ def cmd_release(args: argparse.Namespace) -> int:
         print(f"  3. merge {develop} → {master} (create master if missing)")
         print(f"  4. annotated tag {new_tag} on {master}")
         print(f"  5. push origin {master} + {new_tag}")
-        print(f"  6. gh release create {new_tag} --target {master}")
+        print(f"  6. gh release create {new_tag} --verify-tag")
         print(f"  7. checkout {develop}")
         print()
         apply_readme_feature_update(a, dry_run=True, skip=args.skip_readme)
@@ -519,25 +539,9 @@ def cmd_release(args: argparse.Namespace) -> int:
         print("[dry-run] No remote or GitHub changes made.")
         return 0
 
-    # --- live path ---
+    # Fail before pushing any commits if GitHub CLI is missing or signed out.
+    gh("auth", "status", "--active", "--hostname", "github.com")
     run(["git", "checkout", develop])
-    run(["git", "pull", "--ff-only", "origin", develop], check=False)
-    # Publish local develop first so origin matches what we ship and README
-    # commits land on a branch that remote already knows.
-    run(["git", "push", "origin", develop], check=False)
-
-    # Re-analyse on the local tip we actually ship (not a stale origin/*).
-    a = analyse(bump=args.bump, base=develop, update_working_copy=False)
-    new_ver = resolve_version(a, args.bump, args.version)
-    new_tag = new_ver.tag()
-    notes = a.changelog_markdown(new_tag)
-
-    if not a.commits and not args.allow_empty:
-        raise CmdError(
-            "No commits since last release after sync. "
-            "Push develop first if work is only local, or use --allow-empty."
-        )
-
     added = apply_readme_feature_update(a, dry_run=False, skip=args.skip_readme)
     if added:
         run(["git", "add", "README.md"])
@@ -549,7 +553,7 @@ def cmd_release(args: argparse.Namespace) -> int:
                 f"docs: append README features for {new_tag}",
             ]
         )
-        run(["git", "push", "origin", develop])
+    run(["git", "push", "origin", develop])
 
     has_master = bool(git("show-ref", "--verify", f"refs/heads/{master}", check=False))
     remote_master = bool(
@@ -562,11 +566,11 @@ def cmd_release(args: argparse.Namespace) -> int:
         run(["git", "checkout", master])
     elif remote_master and not has_master:
         run(["git", "checkout", "-B", master, f"origin/{master}"])
-        run(["git", "pull", "--ff-only", "origin", master], check=False)
+        run(["git", "pull", "--ff-only", "origin", master])
     else:
         run(["git", "checkout", master])
         if remote_master:
-            run(["git", "pull", "--ff-only", "origin", master], check=False)
+            run(["git", "pull", "--ff-only", "origin", master])
 
     merge_msg = f"Merge branch '{develop}' for release {new_tag}"
     r = run(
@@ -580,12 +584,12 @@ def cmd_release(args: argparse.Namespace) -> int:
         )
 
     run(["git", "tag", "-a", new_tag, "-m", f"Release {new_tag}"])
-    run(["git", "push", "origin", master])
-    run(["git", "push", "origin", new_tag])
+    # A rejected tag must not leave the remote release branch half-published.
+    run(["git", "push", "--atomic", "origin", master, f"refs/tags/{new_tag}"])
 
-    notes_file = REPO_ROOT / ".release-notes.tmp.md"
-    notes_file.write_text(notes, encoding="utf-8")
-    try:
+    with tempfile.TemporaryDirectory(prefix="ssm-release-") as directory:
+        notes_file = Path(directory) / "notes.md"
+        notes_file.write_text(notes, encoding="utf-8")
         gh_args = [
             "release",
             "create",
@@ -594,14 +598,11 @@ def cmd_release(args: argparse.Namespace) -> int:
             f"RCON Server Manager {new_tag}",
             "--notes-file",
             str(notes_file),
-            "--target",
-            master,
+            "--verify-tag",
         ]
         if new_ver.pre:
             gh_args.append("--prerelease")
         run(["gh", *gh_args])
-    finally:
-        notes_file.unlink(missing_ok=True)
 
     run(["git", "checkout", develop])
 
