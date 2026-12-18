@@ -20,6 +20,7 @@ from app.models import IdentityCache, PlayerCountSample, PlayerServerStats, Serv
 from app.services.identity import parse_net_id
 from app.services.identity_links import load_link_map, person_key
 from app.services.presence import competition_ranks, format_ago, format_duration, session_is_current
+from app.services.server_scope import supported_type
 
 SortKey = Literal["total_seconds", "last_seen_at", "name", "visit_count"]
 
@@ -139,12 +140,15 @@ def build_player_leaderboard(
         .where(PlayerCountSample.server_id == Server.id)
         .scalar_subquery()
     )
-    servers = db.query(Server.id, Server.name, Server.server_type, latest.label("sample_at"))
-    query = db.query(PlayerServerStats)
+    servers = db.query(Server.id, Server.name, Server.server_type, latest.label("sample_at")).filter(
+        supported_type(Server.server_type)
+    )
     if allowed_server_ids is not None:
         servers = servers.filter(Server.id.in_(allowed_server_ids))
-        query = query.filter(PlayerServerStats.server_id.in_(allowed_server_ids))
     server_by_id = {s.id: s for s in servers}
+    if not server_by_id:
+        return _empty_page(page, page_size, server_id)
+    query = db.query(PlayerServerStats).filter(PlayerServerStats.server_id.in_(server_by_id.keys()))
     # When filtering by server we still load all visible rows for that identity
     # so the per-server breakdown can show other servers they played on. Rank
     # and primary totals use the filter server only (see below).

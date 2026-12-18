@@ -16,6 +16,7 @@ from app.schemas import (
 from app.security import decrypt_secret, encrypt_secret
 from app.server_types import DEFAULT_SERVER_TYPE, get_adapter, is_known_type, list_server_types
 from app.services.server_options import load_options, merge_options, option_str
+from app.services.server_scope import get_supported_server, supported_servers
 
 router = APIRouter(prefix="/api/servers", tags=["servers"])
 
@@ -106,7 +107,7 @@ def _assert_pterodactyl_uuid_available(
     """
     if not uuid:
         return
-    for other in db.query(Server).all():
+    for other in supported_servers(db).all():
         if exclude_server_id is not None and other.id == exclude_server_id:
             continue
         if option_str(other, "pterodactyl_uuid") == uuid:
@@ -189,12 +190,12 @@ def server_types() -> list[ServerTypeOut]:
 
 @router.get("", response_model=list[ServerOut])
 def list_servers(user: CurrentUser, db: Session = Depends(get_db)) -> list[ServerOut]:
-    """Servers the caller may operate. Admins see all; everyone else sees grants.
+    """Admins see all supported servers. Other users see their grants.
 
     This is also what filters the overview page - it calls this endpoint - and
     it does not go through get_server_or_404, so the filter has to live here.
     """
-    query = db.query(Server)
+    query = supported_servers(db)
     if not user.is_admin:
         query = query.join(ServerGrant, ServerGrant.server_id == Server.id).filter(
             ServerGrant.user_id == user.id
@@ -235,9 +236,7 @@ def get_server(
     user: CurrentUser,
     db: Session = Depends(get_db),
 ) -> ServerOut:
-    server = db.get(Server, server_id)
-    if not server:
-        raise HTTPException(status_code=404, detail="Server not found")
+    server = get_server_or_404(db, server_id)
     return _to_out(server, user)
 
 
@@ -251,9 +250,7 @@ def update_server(
     _admin: AdminUser,
     db: Session = Depends(get_db),
 ) -> ServerOut:
-    server = db.get(Server, server_id)
-    if not server:
-        raise HTTPException(status_code=404, detail="Server not found")
+    server = get_server_or_404(db, server_id)
     # Drop pooled connections if the endpoint, secret or TLS settings change
     old_host, old_port = server.host, server.rcon_port
     old_adapter = get_adapter(server.server_type or DEFAULT_SERVER_TYPE)
@@ -305,9 +302,7 @@ def delete_server(
     _admin: AdminUser,
     db: Session = Depends(get_db),
 ) -> None:
-    server = db.get(Server, server_id)
-    if not server:
-        raise HTTPException(status_code=404, detail="Server not found")
+    server = get_server_or_404(db, server_id)
     host, port = server.host, server.rcon_port
     adapter = get_adapter(server.server_type or DEFAULT_SERVER_TYPE)
     db.delete(server)
@@ -316,7 +311,7 @@ def delete_server(
 
 
 def get_server_or_404(db: Session, server_id: int) -> Server:
-    server = db.get(Server, server_id)
+    server = get_supported_server(db, server_id)
     if not server:
         raise HTTPException(status_code=404, detail="Server not found")
     return server

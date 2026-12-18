@@ -31,8 +31,7 @@ class ServerFeatures:
     # Timed (duration-based) bans. Off for games like Palworld where every ban
     # is permanent and the transport has no duration parameter.
     timed_ban: bool = False
-    # Permanent ban + unban exist. Off for games like Dune that can kick but
-    # have no ban command at all. Defaults on so Sandstorm/Palworld stay as-is.
+    # Whether the server supports permanent bans and unbans.
     perm_ban: bool = True
     # The transport can enumerate existing bans. Separate from kick_ban: Palworld
     # can ban but keeps its ban list in a file the REST API never exposes.
@@ -214,8 +213,7 @@ def _rcon_arg(value: str) -> str:
 
     Source RCON sends one string per packet. A player name containing `"` or a
     newline can close the quoted argument and run a second verb (`quit`) if the
-    game console splits on those. Palworld/Dune already quote via shlex; this is
-    the Sandstorm default path.
+    game console splits on those characters.
     """
     return "".join(
         ch for ch in (value or "") if ch not in _RCON_UNSAFE and ord(ch) >= 32

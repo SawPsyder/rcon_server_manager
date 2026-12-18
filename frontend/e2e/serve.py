@@ -50,8 +50,8 @@ def serve() -> None:
         db.add(
             Server(
                 id=3,
-                name="Desert fixture",
-                server_type="dune",
+                name="Inactive fixture",
+                server_type="retired",
                 host="127.0.0.1",
                 query_port=3,
                 rcon_port=3,
@@ -72,6 +72,9 @@ def serve() -> None:
         db.add(ServerGrant(user_id=operator.id, server_id=3))
         map_user = create_user(db, email="map@example.org", password="browser-map-user")
         db.add(ServerGrant(user_id=map_user.id, server_id=4))
+        db.add(ServerGrant(user_id=map_user.id, server_id=3))
+        db.add(StatsShare(server_id=3, token="inactive-dashboard"))
+        db.add(ChartShare(server_id=3, token="inactive-chart"))
         db.add(StatsShare(server_id=2, token="embedded", include_map_ranking=True))
         db.add(ChartShare(server_id=1, token="counts"))
         now = datetime.now(timezone.utc)

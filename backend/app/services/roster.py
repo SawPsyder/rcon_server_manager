@@ -9,13 +9,9 @@ from typing import Any
 from app.services.identity import parse_net_id
 
 # Harmless per-player extras that may appear on a public stats share.
-# Identity-adjacent keys (account_name, steam_name, fls_id, platform) stay off.
-PUBLIC_PLAYER_EXTRA_KEYS = frozenset({"level", "ping_ms", "life"})
+PUBLIC_PLAYER_EXTRA_KEYS = frozenset({"level", "ping_ms"})
 
-# Dune reports a 16-hex-char FLS account id and uses it as the display name
-# whenever the egg decoded no character name. ``parse_net_id`` cannot see it
-# (no platform prefix, no 17-digit run), so public payloads need this shape
-# too or they publish the account id as a nickname.
+# Unprefixed hexadecimal account IDs can appear in place of a nickname.
 _ACCOUNT_ID_RE = re.compile(r"^[0-9A-Fa-f]{16}$")
 
 

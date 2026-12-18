@@ -13,8 +13,9 @@ from app.api.share_write import ExpectedShare, revoke_share, save_share
 from app.api.stats import PublicPlayerStatsOut, build_player_stats, to_public_stats
 from app.database import get_db
 from app.deps import client_ip
-from app.models import ChartShare, Server
+from app.models import ChartShare
 from app.services import rate_limit
+from app.services.server_scope import get_supported_server
 
 admin_router = APIRouter(prefix="/api/servers", tags=["chart-share"])
 public_router = APIRouter(prefix="/api/public/charts", tags=["public-charts"])
@@ -107,7 +108,7 @@ def public_chart_meta(
 ) -> PublicChartMeta:
     _limit_public(request)
     row = _get_share_by_token(db, token)
-    server = db.get(Server, row.server_id)
+    server = get_supported_server(db, row.server_id)
     if not server:
         raise HTTPException(status_code=404, detail="Not found")
     return PublicChartMeta(token=row.token, server_name=server.name or "Server")
@@ -122,7 +123,7 @@ def public_chart_stats(
 ) -> PublicPlayerStatsOut:
     _limit_public(request)
     row = _get_share_by_token(db, token)
-    if not db.get(Server, row.server_id):
+    if not get_supported_server(db, row.server_id):
         raise HTTPException(status_code=404, detail="Not found")
     # Count-only: no server_id, no player names / roster
     full = build_player_stats(db, row.server_id, range, include_names=False)

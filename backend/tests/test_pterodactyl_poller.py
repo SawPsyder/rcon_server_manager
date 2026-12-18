@@ -134,6 +134,18 @@ def test_poll_writes_one_sample_per_linked_server(db, engine, monkeypatch):
     assert (row.network_rx_bytes, row.network_tx_bytes, row.uptime_ms) == (8, 9, 1000)
 
 
+def test_poll_skips_linked_servers_without_an_adapter(db, engine, monkeypatch):
+    configure_panel(db)
+    server = add_server(db)
+    server.server_type = "retired"
+    db.commit()
+    handler, seen = panel_handler()
+    install(monkeypatch, engine, handler)
+    assert PterodactylPoller().poll_all() == 0
+    assert not seen
+    assert db.query(PterodactylSample).count() == 0
+
+
 def test_poll_forces_a_fresh_read(db, engine, monkeypatch):
     """Reading its own cache back would freeze the series on one value."""
     configure_panel(db)

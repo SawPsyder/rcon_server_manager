@@ -5,16 +5,14 @@ from app.database import get_db
 from app.models import MapConfig
 from app.schemas import MapOut
 from app.server_types import DEFAULT_SERVER_TYPE, get_adapter, is_known_type
+from app.services.server_scope import supported_type
 
 router = APIRouter(prefix="/api", tags=["maps"])
 
 
 def _map_out(row: MapConfig) -> MapOut:
     server_type = getattr(row, "server_type", None) or DEFAULT_SERVER_TYPE
-    try:
-        adapter = get_adapter(server_type)
-    except KeyError:
-        adapter = get_adapter(DEFAULT_SERVER_TYPE)
+    adapter = get_adapter(server_type)
     return MapOut(
         id=row.id,
         alias=row.alias,
@@ -40,6 +38,8 @@ def list_maps(
         if not is_known_type(st):
             raise HTTPException(status_code=400, detail=f"Unknown server type: {server_type}")
         q = q.filter(MapConfig.server_type == st)
+    else:
+        q = q.filter(supported_type(MapConfig.server_type))
     rows = q.order_by(MapConfig.self_added.asc(), MapConfig.alias.asc()).all()
     return [_map_out(r) for r in rows]
 

@@ -21,7 +21,6 @@ import ManageShares from "../components/ManageShares";
 import MapPopularityPanel from "../components/MapPopularityPanel";
 import PlayerStatsChart from "../components/PlayerStatsChart";
 import TickRateChart from "../components/TickRateChart";
-import DuneAdminPanel from "../components/DuneAdminPanel";
 import PalworldAdminPanel from "../components/PalworldAdminPanel";
 import PterodactylPanel from "../components/PterodactylPanel";
 import ResourceHistoryChart from "../components/ResourceHistoryChart";
@@ -31,27 +30,20 @@ import { overviewBackSearch } from "./OverviewPage";
 type AdminPanelProps = {
   serverId: number;
   onChanged?: () => void;
-  players?: import("../api").PlayerInfo[];
 };
 
 /** Which admin panel a type gets. features.admin_api only says one exists. */
 const ADMIN_PANELS: Record<string, React.ComponentType<AdminPanelProps>> = {
   satisfactory: SatisfactoryAdminPanel,
   palworld: PalworldAdminPanel,
-  dune: DuneAdminPanel,
 };
 
 /** snake_case PlayerInfo.extra keys → readable column headers. */
 function playerExtraLabel(key: string): string {
   const known: Record<string, string> = {
     account_name: "Account",
-    steam_name: "Steam",
     level: "Level",
     ping_ms: "Ping (ms)",
-    fls_id: "FLS id",
-    life: "Life",
-    platform: "Platform",
-    online: "Online",
   };
   return known[key] || key.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 }
@@ -75,11 +67,6 @@ function extraStatLabel(key: string): string {
     in_game_days: "In-game days",
     base_camps: "Base camps",
     world_guid: "World GUID",
-    live_maps: "Live maps",
-    maps: "Maps",
-    instances: "Instances",
-    port_pool: "Port pool",
-    warning: "Warning",
   };
   if (known[key]) return known[key];
   return key.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
@@ -88,26 +75,6 @@ function extraStatLabel(key: string): string {
 function formatExtraStat(value: string | number | boolean | null): string {
   if (typeof value === "boolean") return value ? "Yes" : "No";
   return value === null ? "-" : String(value);
-}
-
-/** Stat keys whose value is a comma-separated set, not one reading. */
-const LIST_STAT_KEYS = new Set(["maps"]);
-
-/** A multi-value stat reads as a list. Dune's battlegroup runs one instance
-    per region, so Map / Maps carry every live region at once. */
-function StatValue({ value }: { value: string }) {
-  const parts = value
-    .split(",")
-    .map((part) => part.trim())
-    .filter(Boolean);
-  if (parts.length < 2) return <>{value}</>;
-  return (
-    <ul className="stat-list">
-      {parts.map((part) => (
-        <li key={part}>{part}</li>
-      ))}
-    </ul>
-  );
 }
 
 /** Seed status cards immediately from last cached poll (no wait for live query). */
@@ -467,9 +434,7 @@ export default function ServerDetailPage() {
     [validServerId, bansPage, bansPageSize, applyBanList]
   );
 
-  // Load cached bans when switching server. Gate on ban_list, not kick_ban:
-  // types that can kick but cannot enumerate bans (Dune, Palworld) never
-  // render the table, and asking for it 400s on every page load.
+  // Some servers can ban players without exposing a readable ban list.
   useEffect(() => {
     if (!validServerId || !features.ban_list) {
       setBans([]);
@@ -610,7 +575,7 @@ export default function ServerDetailPage() {
           <div className="stat card">
             <div className="stat-label">Map</div>
             <div className="stat-value">
-              <StatValue value={status?.map || "-"} />
+              {status?.map || "-"}
               {status?.lighting ? ` (${status.lighting})` : ""}
             </div>
           </div>
@@ -619,8 +584,6 @@ export default function ServerDetailPage() {
           <div className="stat-label">Players</div>
           <div className="stat-value">
             {status?.players ?? "-"}
-            {/* Dune reports no cap unless Bgd.ServerPlayerHardCap is set;
-                a bare count beats "0/-". */}
             {(status?.max_players ?? 0) > 0 ? `/${status?.max_players}` : ""}
           </div>
         </div>
@@ -636,13 +599,7 @@ export default function ServerDetailPage() {
         {extraStats.map(([key, value]) => (
           <div className="stat card" key={key}>
             <div className="stat-label">{extraStatLabel(key)}</div>
-            <div className="stat-value">
-              {LIST_STAT_KEYS.has(key) ? (
-                <StatValue value={formatExtraStat(value)} />
-              ) : (
-                formatExtraStat(value)
-              )}
-            </div>
+            <div className="stat-value">{formatExtraStat(value)}</div>
           </div>
         ))}
       </section>
@@ -870,20 +827,20 @@ export default function ServerDetailPage() {
               )}
             </div>
             {features.perm_ban && (
-            <div className="row wrap" style={{ marginTop: "0.75rem" }}>
-              <input
-                placeholder="Manual unban: Steam / SteamNWI:… / EOS:…"
-                value={unbanId}
-                onChange={(e) => setUnbanId(e.target.value)}
-              />
-              <button
-                className="btn"
-                disabled={!unbanId || busy || !validServerId}
-                onClick={() => unbanPlayer(unbanId.trim())}
-              >
-                Unban
-              </button>
-            </div>
+              <div className="row wrap" style={{ marginTop: "0.75rem" }}>
+                <input
+                  placeholder="Manual unban: Steam / SteamNWI:… / EOS:…"
+                  value={unbanId}
+                  onChange={(e) => setUnbanId(e.target.value)}
+                />
+                <button
+                  className="btn"
+                  disabled={!unbanId || busy || !validServerId}
+                  onClick={() => unbanPlayer(unbanId.trim())}
+                >
+                  Unban
+                </button>
+              </div>
             )}
           </>
         )}
@@ -1029,7 +986,6 @@ export default function ServerDetailPage() {
           key={validServerId}
           serverId={validServerId}
           onChanged={refreshStatus}
-          players={status?.player_list}
         />
       )}
 

@@ -18,6 +18,7 @@ test("first run, admin navigation and the public dashboard lifecycle", async ({ 
   await expect(page.getByRole("alert")).toContainText("Temporarily unavailable");
   await page.getByRole("button", { name: "Try again" }).click();
   await expect(page.getByRole("link", { name: "Open Test server" })).toBeVisible();
+  await expect(page.getByText("Inactive fixture")).toHaveCount(0);
   const card = page.getByRole("link", { name: "Open Test server" });
   await card.getByRole("tab", { name: "30d" }).press("Enter");
   await expect(card.getByRole("tab", { name: "30d" })).toHaveAttribute("aria-selected", "true");
@@ -109,6 +110,54 @@ test("first run, admin navigation and the public dashboard lifecycle", async ({ 
   await expect(page.getByRole("alert")).toContainText("no longer have access");
   await expect(page.getByRole("button", { name: "Share", exact: true })).toHaveCount(0);
   expect(errors).toEqual([]);
+});
+
+test("saved filters recover when a game or server becomes unavailable", async ({ page }) => {
+  const login = await page.request.post("/api/auth/login", {
+    data: { email: "map@example.org", password: "browser-map-user" },
+  });
+  expect((await login.json()).user.server_ids).toEqual([4]);
+  await page.goto("/?game=retired&q=Island");
+  await expect(page.getByRole("link", { name: "Open Island" })).toBeVisible();
+  await expect(page).toHaveURL("/?q=Island");
+  await page.goto("/players?server=3&page=5&q=Ada");
+  await expect(page).toHaveURL("/players?q=Ada");
+  await page.goto("/?game=palworld");
+  await expect(page.getByRole("link", { name: "Open Island" })).toBeVisible();
+  await expect(page).toHaveURL("/?game=palworld");
+});
+
+test("an account with only inactive grants can sign in without exposing old links", async ({ page }) => {
+  for (const path of [
+    "/api/public/charts/inactive-chart/meta",
+    "/api/public/charts/inactive-chart/stats",
+    "/api/public/stats/inactive-dashboard/meta",
+    "/api/public/stats/inactive-dashboard/chart",
+    "/api/public/stats/inactive-dashboard/roster",
+    "/api/public/stats/inactive-dashboard/leaderboard",
+    "/api/public/stats/inactive-dashboard/map-stats",
+  ]) {
+    const response = await page.request.get(path);
+    expect(response.status()).toBe(404);
+    expect(await response.json()).toEqual({ detail: "Not found" });
+  }
+  const login = await page.request.post("/api/auth/login", {
+    data: { email: "operator@example.org", password: "browser-operator" },
+  });
+  expect((await login.json()).user.server_ids).toEqual([]);
+  await page.goto("/server/3");
+  await expect(page.getByRole("heading", { name: "Server unavailable" })).toBeVisible();
+  await page.getByRole("link", { name: "Back to overview" }).click();
+  await expect(page.getByRole("heading", { name: "No servers assigned" })).toBeVisible();
+  await expect(page.getByText("Inactive fixture")).toHaveCount(0);
+});
+
+test("missing map assets return 404 while the current basemap is served", async ({ request }) => {
+  expect((await request.get("/retired/map.webp")).status()).toBe(404);
+  expect((await request.get("/retired/ATTRIBUTION.txt")).status()).toBe(404);
+  const map = await request.get("/palworld/palpagos-map.webp");
+  expect(map.status()).toBe(200);
+  expect(map.headers()["content-type"]).toBe("image/webp");
 });
 
 test("the full-screen map protects replacement links and clears a lost grant", async ({ page }) => {

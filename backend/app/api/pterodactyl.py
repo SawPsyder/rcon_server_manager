@@ -13,7 +13,6 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.deps import AdminUser
-from app.models import Server
 from app.schemas import (
     PterodactylServerOut,
     PterodactylSettingsOut,
@@ -22,6 +21,7 @@ from app.schemas import (
 )
 from app.services import pterodactyl_api, pterodactyl_settings
 from app.services.server_options import option_str
+from app.services.server_scope import supported_servers
 
 logger = logging.getLogger(__name__)
 
@@ -134,7 +134,7 @@ def list_panel_servers(
         ) from exc
 
     claimed: dict[str, int] = {}
-    for server in db.query(Server).all():
+    for server in supported_servers(db).all():
         uuid = option_str(server, "pterodactyl_uuid")
         if uuid:
             claimed.setdefault(uuid, server.id)

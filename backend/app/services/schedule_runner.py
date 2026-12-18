@@ -31,6 +31,7 @@ from app.services.schedule_time import (
     next_occurrence,
     window_after,
 )
+from app.services.server_scope import supported_schedules
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +79,8 @@ class ScheduleRunner:
             due_ids = [
                 row.id
                 for row in (
-                    db.query(ServerSchedule.id)
+                    supported_schedules(db)
+                    .with_entities(ServerSchedule.id)
                     .filter(
                         ServerSchedule.enabled.is_(True),
                         ServerSchedule.next_run_at <= now,
@@ -107,15 +109,12 @@ class ScheduleRunner:
         # already-expired lock_until or skip due rows.
         now = datetime.now(timezone.utc)
 
-        current = (
-            db.query(ServerSchedule)
-            .filter(
-                ServerSchedule.id == schedule_id,
-                ServerSchedule.enabled.is_(True),
-                ServerSchedule.next_run_at <= now,
-            )
-            .first()
+        due = supported_schedules(db).filter(
+            ServerSchedule.id == schedule_id,
+            ServerSchedule.enabled.is_(True),
+            ServerSchedule.next_run_at <= now,
         )
+        current = due.first()
         if not current:
             return False
 
@@ -125,30 +124,22 @@ class ScheduleRunner:
             planned_next = planned_next.replace(tzinfo=timezone.utc)
 
         lock_until = now + timedelta(seconds=CLAIM_SECONDS)
-        updated = (
-            db.query(ServerSchedule)
-            .filter(
-                ServerSchedule.id == schedule_id,
-                ServerSchedule.enabled.is_(True),
-                ServerSchedule.next_run_at <= now,
-            )
-            .update(
-                {
-                    ServerSchedule.next_run_at: lock_until,
-                    # Marks non-wait execution so run-now can refuse double-fire.
-                    # Cooperative waits overwrite this with "waiting" when parked.
-                    ServerSchedule.last_status: "running",
-                    ServerSchedule.last_message: "Running…",
-                },
-                synchronize_session=False,
-            )
+        updated = due.update(
+            {
+                ServerSchedule.next_run_at: lock_until,
+                # Marks non-wait execution so run-now can refuse double-fire.
+                # Cooperative waits overwrite this with "waiting" when parked.
+                ServerSchedule.last_status: "running",
+                ServerSchedule.last_message: "Running…",
+            },
+            synchronize_session=False,
         )
         db.commit()
         if not updated:
             return False
 
         schedule = (
-            db.query(ServerSchedule)
+            supported_schedules(db)
             .options(
                 joinedload(ServerSchedule.actions),
                 joinedload(ServerSchedule.checks),
@@ -541,7 +532,7 @@ def is_claim_active(schedule: ServerSchedule, *, now: datetime | None = None) ->
 
 
 def recompute_all_next_runs(db: Session) -> int:
-    """Recompute next_run_at for every schedule after app timezone change.
+    """Recompute next_run_at for supported servers after a timezone change.
 
     Clears active retry windows and cooperative waits so a zone change does
     not leave retries/resumes anchored to the old local day boundary.
@@ -550,7 +541,7 @@ def recompute_all_next_runs(db: Session) -> int:
     now = datetime.now(timezone.utc)
     count = 0
     aborted_in_progress = 0
-    for schedule in db.query(ServerSchedule).all():
+    for schedule in supported_schedules(db).all():
         if (
             schedule.active_window_at is not None
             or schedule.resume_action_index is not None

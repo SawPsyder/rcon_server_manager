@@ -14,7 +14,9 @@ from app.config import get_settings
 from app.database import get_db
 from app.models import ROLE_ADMIN, Server, ServerGrant, User
 from app.security import load_session_payload
+from app.services.server_scope import get_supported_server, supported_server_ids
 from app.services.turnstile import verify_turnstile
+from app.services.users import grant_ids
 
 
 def _unauthenticated() -> HTTPException:
@@ -80,7 +82,11 @@ def user_can_access_server(db: Session, user: User, server_id: int) -> bool:
         return True
     return (
         db.query(ServerGrant.id)
-        .filter(ServerGrant.user_id == user.id, ServerGrant.server_id == server_id)
+        .filter(
+            ServerGrant.user_id == user.id,
+            ServerGrant.server_id == server_id,
+            ServerGrant.server_id.in_(supported_server_ids()),
+        )
         .first()
         is not None
     )
@@ -90,10 +96,7 @@ def granted_server_ids(db: Session, user: User) -> set[int] | None:
     """Servers this user may see. None means unrestricted (admin)."""
     if user.role == ROLE_ADMIN:
         return None
-    return {
-        sid
-        for (sid,) in db.query(ServerGrant.server_id).filter(ServerGrant.user_id == user.id)
-    }
+    return set(grant_ids(db, user))
 
 
 def require_server_scope(
@@ -133,7 +136,7 @@ def get_scoped_server(
     """Grant-checked server lookup, for routes that want the object directly."""
     if not user_can_access_server(db, user, server_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Server not found")
-    server = db.get(Server, server_id)
+    server = get_supported_server(db, server_id)
     if server is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Server not found")
     return server

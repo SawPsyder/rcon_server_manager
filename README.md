@@ -34,7 +34,6 @@ A self-hosted **web admin dashboard** for managing game servers from one place.
 - Admin server schedules for Pterodactyl-linked containers (power, map, RCON) with player checks and retries
 - App timezone setting for schedule wall-clock times
 - Global Players leaderboard and multi-account identity linking
-- Dune: Awakening admin type via Sergentval egg HTTP
 <!-- FEATURES:END -->
 
 Game-specific admin tools (player control, map travel, saves, etc.) depend on the server type - see below.
@@ -88,18 +87,6 @@ Two optional extras:
 - Palworld serves **plain HTTP** and has no TLS of its own. Pocketpair warns these endpoints "are not designed to be exposed directly to the Internet" - keep port `8212` firewalled to trusted hosts. If you front it with a TLS-terminating reverse proxy, tick **Use HTTPS** on the server and optionally pin its certificate fingerprint.
 
 No ban list is shown for Palworld: the REST API has no endpoint for it, and bans live in `banlist.txt` on the server's disk.
-
-### Dune: Awakening
-
-Requires [Sergentval/pelican-egg-dune-awakening](https://github.com/Sergentval/pelican-egg-dune-awakening) with its admin UI enabled. Dune has no Source query or RCON — this manager talks to that egg's **admin HTTP** sidecar (default port `8090`). Store the egg's `DUNE_ADMIN_UI_PASSWORD`. The manager logs in, caches the 7-day Bearer token, and refreshes on 401.
-
-- Live battlegroup status (instance count, online players, healthy maps)
-- Online roster with in-game character and Steam persona (one row per FLS account)
-- Kick and admin broadcast — the game has no ban command
-- Admin panel: last-saved-position map + named teleport, 195-key INI settings, instance / sietch scale
-- Optional HTTPS + certificate pin if a reverse proxy terminates TLS in front of the egg
-
-Allocate the admin UI port on the egg (`DUNE_ADMIN_UI_ENABLED=1`, `DUNE_ADMIN_UI_PORT=8090`) and keep it reachable from this manager. Whole-container start/stop/restart stays on the existing Pterodactyl power controls.
 
 ---
 
@@ -181,6 +168,8 @@ networks:
 - Keep your existing `SECRET_KEY` unless it is a sample value. Startup rejects the supplied placeholders. Replacing the signing secret signs users out. An installation with an active administrator can leave `ADMIN_PASSWORD` unset.
 - Set `POSTGRES_PASSWORD` to the password for the **existing** database role. Older Compose installations may have used the fallback `rcon`. To rotate it, update the role in PostgreSQL and the app configuration together. Changing the environment alone leaves the existing role unchanged.
 - Restart the app against the existing database to apply schema updates. Check `/api/health`, sign in, and verify your servers, user grants and share links. A normal upgrade on the same database needs no export.
+- If a server type is unavailable, its servers stay hidden. The manager skips polling and scheduled jobs for them, and their public links return 404. Settings, credentials, grants and history stay in the database without manual cleanup.
+- Before rolling back to a version that supports those servers, check any enabled jobs and public links. Overdue jobs can run on startup and existing links can become public again.
 
 ### Moving from SQLite to PostgreSQL
 

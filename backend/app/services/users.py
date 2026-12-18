@@ -28,6 +28,7 @@ from app.models import (
     utcnow,
 )
 from app.security import generate_url_token, hash_password, hash_url_token
+from app.services.server_scope import supported_server_ids, supported_type
 
 logger = logging.getLogger(__name__)
 
@@ -276,20 +277,32 @@ def delete_user(db: Session, target: User, actor: User) -> None:
 # --------------------------------------------------------------------------
 
 
+def _supported_grants(db: Session, user: User):
+    return db.query(ServerGrant).filter(
+        ServerGrant.user_id == user.id,
+        ServerGrant.server_id.in_(supported_server_ids()),
+    )
+
+
 def grant_ids(db: Session, user: User) -> list[int]:
     return [
         sid
-        for (sid,) in db.query(ServerGrant.server_id)
-        .filter(ServerGrant.user_id == user.id)
+        for (sid,) in _supported_grants(db, user)
+        .with_entities(ServerGrant.server_id)
         .order_by(ServerGrant.server_id)
     ]
 
 
 def replace_grants(db: Session, target: User, server_ids: list[int], actor: User) -> list[int]:
-    """Set a user's server access to exactly ``server_ids``."""
+    """Replace visible grants, leaving unavailable servers' grants untouched."""
     wanted = {int(s) for s in server_ids}
     if wanted:
-        known = {sid for (sid,) in db.query(Server.id).filter(Server.id.in_(wanted))}
+        known = {
+            sid
+            for (sid,) in db.query(Server.id).filter(
+                Server.id.in_(wanted), supported_type(Server.server_type)
+            )
+        }
         missing = wanted - known
         if missing:
             raise HTTPException(
@@ -297,7 +310,7 @@ def replace_grants(db: Session, target: User, server_ids: list[int], actor: User
                 detail=f"Unknown server id(s): {', '.join(str(m) for m in sorted(missing))}",
             )
 
-    existing = {g.server_id: g for g in db.query(ServerGrant).filter(ServerGrant.user_id == target.id)}
+    existing = {g.server_id: g for g in _supported_grants(db, target)}
 
     for server_id in wanted - existing.keys():
         db.add(ServerGrant(user_id=target.id, server_id=server_id, granted_by_user_id=actor.id))

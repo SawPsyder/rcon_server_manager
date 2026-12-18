@@ -24,7 +24,6 @@ function extraLabel(key: string): string {
   const known: Record<string, string> = {
     level: "Level",
     ping_ms: "Ping (ms)",
-    life: "Life",
   };
   return known[key] || key.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 }

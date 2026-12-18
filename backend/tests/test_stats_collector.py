@@ -34,6 +34,20 @@ def sessions(monkeypatch):
     engine.dispose()
 
 
+def test_unavailable_servers_are_skipped_before_decrypting_or_polling(sessions, monkeypatch):
+    with sessions.begin() as db:
+        hidden = db.get(Server, 2)
+        hidden.server_type = "retired"
+        hidden.rcon_password_enc = "inactive"
+    secrets = []
+    monkeypatch.setattr(stats, "decrypt_secret", lambda value: secrets.append(value) or "")
+    assert stats.StatsCollector().sample_all() == 2
+    assert secrets == ["", ""]
+    with sessions() as db:
+        assert set(db.scalars(select(PlayerCountSample.server_id))) == {1, 3}
+        assert db.get(Server, 2).last_status_at is None
+
+
 def test_failed_probe_does_not_discard_or_block_other_servers(sessions, monkeypatch):
     sample = stats.sample_player_count
 

@@ -34,7 +34,7 @@ function platformLabel(platform: string): string {
 
 export default function PlayersPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const [servers, setServers] = useState<Server[]>([]);
+  const [servers, setServers] = useState<Server[] | null>(null);
   const [data, setData] = useState<PlayerLeaderboard | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -122,6 +122,13 @@ export default function PlayersPage() {
     loadServers();
   }, [loadServers]);
 
+  // Clear a stale bookmark only after the server list loaded successfully.
+  useEffect(() => {
+    if (servers && serverIdParam && !servers.some((s) => String(s.id) === serverIdParam)) {
+      setParam("server", null);
+    }
+  }, [servers, serverIdParam, setParam]);
+
   useEffect(() => {
     load();
   }, [load]);
@@ -170,7 +177,7 @@ export default function PlayersPage() {
   const filteredServer = useMemo(() => {
     if (!serverIdParam) return null;
     const id = parseInt(serverIdParam, 10);
-    return servers.find((s) => s.id === id) || null;
+    return servers?.find((s) => s.id === id) || null;
   }, [serverIdParam, servers]);
 
   const toggleSort = (sort: PlayerLeaderboardSort) => {
@@ -225,7 +232,7 @@ export default function PlayersPage() {
               onChange={(e) => setParam("server", e.target.value || null)}
             >
               <option value="">All servers</option>
-              {servers.map((s) => (
+              {servers?.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}
                 </option>

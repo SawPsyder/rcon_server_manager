@@ -820,54 +820,6 @@ class PalworldShutdownRequest(BaseModel):
     confirm: bool = False
 
 
-class DuneActionOut(BaseModel):
-    ok: bool = True
-    detail: str = ""
-    restart_required: bool = False
-    requires_confirmation: bool = False
-    players: int | None = None
-    applied: list[str] = Field(default_factory=list)
-    errors: list[dict[str, str]] = Field(default_factory=list)
-
-
-class DuneBroadcastRequest(BaseModel):
-    title: str = Field(default="Broadcast", max_length=120)
-    body: str = Field(min_length=1, max_length=1000)
-    duration: int = Field(default=30, ge=1, le=600)
-
-
-class DuneSettingsUpdate(BaseModel):
-    settings: dict[str, str] = Field(min_length=1)
-
-
-class DuneLocationIn(BaseModel):
-    name: str = Field(min_length=1, max_length=80)
-    map: str = Field(min_length=1, max_length=32)
-    x: float
-    y: float
-    z: float = 0
-
-
-class DuneLocationAction(BaseModel):
-    action: str = Field(min_length=1, max_length=16)
-    location: DuneLocationIn | None = None
-    name: str = ""
-
-
-class DuneTeleportRequest(BaseModel):
-    player: str = Field(min_length=1, max_length=64)
-    location: str = Field(min_length=1, max_length=80)
-
-
-class DuneScaleRequest(BaseModel):
-    replicas: int = Field(ge=0, le=8)
-    force: bool = False
-
-
-class DuneForceRequest(BaseModel):
-    force: bool = False
-
-
 class RconCommandRequest(BaseModel):
     command: str = Field(min_length=1, max_length=2000)
 

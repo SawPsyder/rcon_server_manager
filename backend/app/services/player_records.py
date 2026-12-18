@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.models import PlayerActionLog, PlayerAdminNote, Server, User
 from app.services.identity import parse_net_id, remember_identity
+from app.services.server_scope import supported_server_ids
 
 STEAM_ID_RE = re.compile(r"^\d{17}$")
 
@@ -103,7 +104,7 @@ def log_player_action(
 
 def identity_has_records(db: Session, platform: str, external_id: str) -> bool:
     actions = (
-        db.query(PlayerActionLog.id)
+        _scope_actions(db.query(PlayerActionLog.id), None)
         .filter(
             PlayerActionLog.platform == platform,
             PlayerActionLog.external_id == external_id,
@@ -128,12 +129,14 @@ def identity_has_records(db: Session, platform: str, external_id: str) -> bool:
 def _scope_actions(query, allowed_server_ids: set[int] | None):
     """Restrict a PlayerActionLog query to servers the caller may see.
 
-    None means unrestricted (admin). For everyone else this also hides rows with
-    a null server_id - those belong to a since-deleted server and there is no
-    way to tell whether the caller was ever granted it.
+    Admins retain the audit trail for deleted servers. For other users a null
+    server_id makes it impossible to tell whether they were ever granted access.
     """
     if allowed_server_ids is None:
-        return query
+        return query.filter(
+            PlayerActionLog.server_id.is_(None)
+            | PlayerActionLog.server_id.in_(supported_server_ids())
+        )
     if not allowed_server_ids:
         return query.filter(False)
     return query.filter(PlayerActionLog.server_id.in_(allowed_server_ids))

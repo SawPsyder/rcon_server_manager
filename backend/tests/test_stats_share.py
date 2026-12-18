@@ -121,7 +121,7 @@ FORBIDDEN_KEYS = {
     "server_id",
     "ip",
     "last_ip",
-    "fls_id",
+    "account_id",
     "account_name",
     "platform",
     "linked_identities",
@@ -141,8 +141,7 @@ def test_roster_snapshot_keeps_score_and_allowlisted_extras_only():
                     "level": 21,
                     "ping_ms": 40,
                     "account_name": "jay_steam",
-                    "fls_id": "DEADBEEFDEADBEEF",
-                    "life": "Arrakeen",
+                    "account_id": "DEADBEEFDEADBEEF",
                 },
             }
         ]
@@ -151,14 +150,14 @@ def test_roster_snapshot_keeps_score_and_allowlisted_extras_only():
     assert stored[0]["steamid"] == STEAM_A
     assert stored[0]["score"] == 12
     extra = stored[0]["extra"]
-    assert extra == {"level": 21, "ping_ms": 40, "life": "Arrakeen"}
+    assert extra == {"level": 21, "ping_ms": 40}
     assert "account_name" not in extra
-    assert "fls_id" not in extra
+    assert "account_id" not in extra
     assert extra.keys() <= PUBLIC_PLAYER_EXTRA_KEYS
 
     roundtrip = roster_from_json(
         '[{"name":"Jay","steamid":"%s","score":12,'
-        '"extra":{"level":21,"account_name":"nope","fls_id":"x"}}]' % STEAM_A
+        '"extra":{"level":21,"account_name":"nope","account_id":"x"}}]' % STEAM_A
     )
     assert roundtrip[0]["extra"] == {"level": 21}
 
@@ -175,7 +174,7 @@ def test_public_roster_omits_ids_and_overlays_extras(db):
             online=True,
             roster_json=(
                 '[{"name":"Alice","steamid":"%s","score":7,'
-                '"extra":{"level":18,"account_name":"alice_acc","fls_id":"FF"}}]' % STEAM_A
+                '"extra":{"level":18,"account_name":"alice_acc","account_id":"FF"}}]' % STEAM_A
             ),
         )
     )
@@ -465,11 +464,10 @@ def test_dense_history_uses_bucket_midpoints_and_full_range_summaries(db):
     assert all(not point.player_names for point in counts.points)
 
 
-def test_public_payloads_redact_dune_fls_ids(db):
-    """Dune uses the 16-hex FLS id as the name when no character decoded."""
-    fls = "DEADBEEFCAFE1234"
-    server = _server(db, name="Arrakis", server_type="dune")
-    _presence(db, server_id=server.id, steam_id=STEAM_A, name=fls, total=90)
+def test_public_payloads_redact_hex_account_ids(db):
+    account_id = "DEADBEEFCAFE1234"
+    server = _server(db)
+    _presence(db, server_id=server.id, steam_id=STEAM_A, name=account_id, total=90)
     now = datetime.now(timezone.utc)
     db.add(
         PlayerCountSample(
@@ -478,7 +476,7 @@ def test_public_payloads_redact_dune_fls_ids(db):
             players=1,
             max_players=10,
             online=True,
-            roster_json='[{"name":"%s","steamid":"%s"}]' % (fls, STEAM_A),
+            roster_json='[{"name":"%s","steamid":"%s"}]' % (account_id, STEAM_A),
         )
     )
     db.commit()
@@ -488,4 +486,4 @@ def test_public_payloads_redact_dune_fls_ids(db):
     named = to_named_public_stats(
         build_player_stats(db, server.id, "24h", include_names=True)
     )
-    assert fls not in str(named.model_dump())
+    assert account_id not in str(named.model_dump())

@@ -8,13 +8,14 @@ from datetime import datetime, timezone
 
 from app.config import get_settings
 from app.database import SessionLocal
-from app.models import PlayerCountSample, Server, Setting
+from app.models import PlayerCountSample, Setting
 from app.security import decrypt_secret
 from app.server_types import DEFAULT_SERVER_TYPE, get_adapter
 from app.services.players import sample_player_count
 from app.services.presence import update_presence
 from app.services.roster import roster_from_player_list, roster_to_json
 from app.services.server_options import load_options
+from app.services.server_scope import supported_servers
 from app.services.status_cache import update_server_status_cache
 
 logger = logging.getLogger(__name__)
@@ -67,13 +68,13 @@ class StatsCollector:
             self._stop.wait(interval)
 
     def sample_all(self, interval: float | None = None) -> int:
-        """Query every configured server once. Returns number of samples written."""
+        """Query every supported server once. Returns number of samples written."""
         settings = get_settings()
         if interval is None:
             interval = self._interval_seconds()
         max_tick = max(interval * 2.5, 180.0)
         with SessionLocal() as db:
-            servers = db.query(Server).all()
+            servers = supported_servers(db).all()
             timeout_row = db.query(Setting).filter(Setting.key == "query_timeout").first()
             try:
                 timeout = float(timeout_row.value) if timeout_row else settings.query_timeout
@@ -91,19 +92,9 @@ class StatsCollector:
             try:
                 db.add(server)
                 now = datetime.now(timezone.utc)
+                st = server.server_type or DEFAULT_SERVER_TYPE
+                adapter = get_adapter(st)
                 password = decrypt_secret(server.rcon_password_enc)
-                st = getattr(server, "server_type", None) or DEFAULT_SERVER_TYPE
-                try:
-                    adapter = get_adapter(st)
-                except KeyError:
-                    logger.warning(
-                        "Server %s has unknown type %r - sampling as %s",
-                        server.id,
-                        st,
-                        DEFAULT_SERVER_TYPE,
-                    )
-                    st = DEFAULT_SERVER_TYPE
-                    adapter = get_adapter(st)
                 options = load_options(server)
                 snap = sample_player_count(
                     host=server.host,

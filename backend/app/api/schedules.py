@@ -11,6 +11,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session, joinedload
 
+from app.api.servers import get_server_or_404
 from app.database import get_db
 from app.deps import AdminUser
 from app.models import (
@@ -42,6 +43,7 @@ from app.services.schedule_time import (
     parse_days_of_week,
     parse_time_local,
 )
+from app.services.server_scope import supported_schedules, supported_server_ids
 
 logger = logging.getLogger(__name__)
 
@@ -67,9 +69,7 @@ def _days_list(value: str) -> list[int]:
 
 
 def _get_server_or_400(db: Session, server_id: int) -> Server:
-    server = db.get(Server, server_id)
-    if not server:
-        raise HTTPException(status_code=404, detail="Server not found")
+    server = get_server_or_404(db, server_id)
     if not server_is_linked(server):
         raise HTTPException(
             status_code=400,
@@ -252,7 +252,7 @@ def _to_out(db: Session, schedule: ServerSchedule) -> ScheduleOut:
 
 def _load_schedule(db: Session, schedule_id: int) -> ServerSchedule:
     schedule = (
-        db.query(ServerSchedule)
+        supported_schedules(db)
         .options(
             joinedload(ServerSchedule.actions),
             joinedload(ServerSchedule.checks),
@@ -402,7 +402,10 @@ def list_all_runs(
     schedule_id: int | None = Query(default=None),
 ) -> list[ScheduleRunOut]:
     """Merged run history across schedules (newest first)."""
-    q = db.query(ScheduleRun)
+    # Keep audit records whose server was explicitly deleted.
+    q = db.query(ScheduleRun).filter(
+        ScheduleRun.server_id.is_(None) | ScheduleRun.server_id.in_(supported_server_ids())
+    )
     if schedule_id is not None:
         q = q.filter(ScheduleRun.schedule_id == schedule_id)
     rows = q.order_by(ScheduleRun.started_at.desc()).limit(limit).all()
@@ -420,7 +423,7 @@ def list_schedules(
     server_id: int | None = Query(default=None),
     db: Session = Depends(get_db),
 ) -> list[ScheduleOut]:
-    q = db.query(ServerSchedule).options(
+    q = supported_schedules(db).options(
         joinedload(ServerSchedule.actions),
         joinedload(ServerSchedule.checks),
         joinedload(ServerSchedule.server),

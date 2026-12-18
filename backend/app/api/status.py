@@ -34,11 +34,7 @@ def server_status(
     settings = get_settings()
     timeout = _setting_float(db, "query_timeout", settings.query_timeout)
     st = server.server_type or DEFAULT_SERVER_TYPE
-    try:
-        adapter = get_adapter(st)
-    except KeyError:
-        adapter = get_adapter(DEFAULT_SERVER_TYPE)
-        st = DEFAULT_SERVER_TYPE
+    adapter = get_adapter(st)
 
     password = get_rcon_password(server)
     options = load_options(server)
@@ -78,10 +74,6 @@ def server_status(
 
     player_source = snap.get("player_list") or raw.get("player_list") or []
     enriched = enrich_player_list(db, server.id, list(player_source))
-    if st == "dune" and enriched:
-        from app.server_types.dune import enrich_dune_roster
-
-        enrich_dune_roster(db, enriched)
 
     players_count = snap.get("players")
     if players_count is None:

@@ -71,10 +71,16 @@ export default function OverviewPage() {
     };
   }, [settings]);
 
-  // Persist current filters for detail-page back link fallback
+  // A bookmarked game may no longer be present after an upgrade.
   useEffect(() => {
+    if (serverTypes.length && gameFilter && !typeLabel.has(gameFilter)) {
+      const next = new URLSearchParams(searchParams);
+      next.delete("game");
+      setSearchParams(next, { replace: true });
+      return;
+    }
     sessionStorage.setItem(OVERVIEW_SEARCH_KEY, searchParams.toString());
-  }, [searchParams]);
+  }, [gameFilter, searchParams, serverTypes, setSearchParams, typeLabel]);
 
   const setGameFilter = (value: string) => {
     const next = new URLSearchParams(searchParams);
@@ -213,7 +219,6 @@ export default function OverviewPage() {
                 <div className="row wrap" style={{ gap: "0.5rem", alignItems: "center" }}>
                   <span className="chip">
                     {s.last_players ?? "-"}
-                    {/* No cap for types that do not report one (Dune). */}
                     {(s.last_max_players ?? 0) > 0 ? `/${s.last_max_players}` : ""}
                   </span>
                   <div className={`pill ${s.last_online ? "online" : "offline"}`}>

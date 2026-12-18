@@ -27,10 +27,11 @@ import threading
 from datetime import datetime, timezone
 
 from app.database import SessionLocal
-from app.models import PterodactylSample, Server
+from app.models import PterodactylSample
 from app.services import pterodactyl_api
 from app.services.pterodactyl_settings import load_pterodactyl_config
 from app.services.server_options import option_str
+from app.services.server_scope import supported_servers
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +98,7 @@ class PterodactylPoller:
                 return 0
 
             linked: list[tuple[int, str]] = []
-            for server in db.query(Server).all():
+            for server in supported_servers(db).all():
                 uuid = option_str(server, "pterodactyl_uuid")
                 if uuid:
                     linked.append((server.id, uuid))

@@ -36,6 +36,7 @@ from app.services.roster import (
     roster_by_steamid,
     roster_from_json,
 )
+from app.services.server_scope import get_supported_server
 
 admin_router = APIRouter(prefix="/api/servers", tags=["stats-share"])
 public_router = APIRouter(prefix="/api/public/stats", tags=["public-stats"])
@@ -135,12 +136,7 @@ def _share_out(row: StatsShare, *, include_map_ranking: bool) -> StatsShareOut:
 
 
 def _adapter_features(server: Server):
-    st = (server.server_type or DEFAULT_SERVER_TYPE).strip().lower() or DEFAULT_SERVER_TYPE
-    try:
-        adapter = get_adapter(st)
-    except KeyError:
-        adapter = get_adapter(DEFAULT_SERVER_TYPE)
-    return adapter.info.features
+    return get_adapter(server.server_type).info.features
 
 
 def _type_has_map_ranking(server: Server) -> bool:
@@ -164,7 +160,7 @@ def _get_share_by_token(db: Session, token: str) -> StatsShare:
 
 def _share_and_server(db: Session, token: str) -> tuple[StatsShare, Server]:
     row = _get_share_by_token(db, token)
-    server = db.get(Server, row.server_id)
+    server = get_supported_server(db, row.server_id)
     if not server:
         raise HTTPException(status_code=404, detail="Not found")
     return row, server
