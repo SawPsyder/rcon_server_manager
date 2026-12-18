@@ -22,7 +22,7 @@ type TooltipTick = { value?: unknown };
  * chart's loaded data span, or when nothing can be matched.
  */
 export function syncChartsByNearestTime(
-  tooltipTicks: TooltipTick[],
+  tooltipTicks: readonly TooltipTick[],
   data: { activeLabel?: string | number },
 ): number {
   if (!tooltipTicks?.length || data?.activeLabel == null || data.activeLabel === "") {

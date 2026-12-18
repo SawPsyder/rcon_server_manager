@@ -1,4 +1,4 @@
-# Kill anything on the dev ports and start API + Vite fresh.
+# Restart only the API and Vite launchers owned by this checkout.
 # Usage (from repo root):  powershell -File scripts/dev.ps1
 #
 # Both processes write to .dev-logs/ so a failed start prints real stderr instead
@@ -6,8 +6,13 @@
 #
 # Processes are spawned via Win32_Process.Create (parented by WMI, not this
 # shell) so API/UI stay up after this script exits - including under job-object
-# shells that tear down Start-Process children with the parent. Launchers under
-# .dev-logs/ carry the env vars WMI would not inherit from this session.
+# shells that tear down Start-Process children with the parent.
+param(
+  [ValidateRange(1, 65535)][int]$ApiPort = 8080,
+  [ValidateRange(1, 65535)][int]$UiPort = 5173,
+  [switch]$Stop
+)
+if ($ApiPort -eq $UiPort) { throw "API and UI ports must be different." }
 
 $ErrorActionPreference = "Continue"
 $root = Split-Path -Parent $PSScriptRoot
@@ -25,82 +30,19 @@ $uiPidFile = Join-Path $logDir "ui.pid"
 $apiLauncher = Join-Path $logDir "run-api.cmd"
 $uiLauncher = Join-Path $logDir "run-ui.cmd"
 
-function Stop-PortListeners([int[]]$Ports) {
-  foreach ($port in $Ports) {
-    $conns = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
-    foreach ($c in $conns) {
-      $procId = $c.OwningProcess
-      if ($procId -and $procId -ne 0) {
-        # Only kill if the owner is still a real process - stale LISTENING rows
-        # with dead PIDs are common on Windows after uvicorn --reload.
-        if (-not (Get-Process -Id $procId -ErrorAction SilentlyContinue)) { continue }
-        Write-Host "Stopping PID $procId on port $port"
-        # /T kills the whole tree. uvicorn --reload runs a worker child that
-        # inherits the socket, so killing only the listed owner leaves the old
-        # server answering on the port - which looks exactly like "my code
-        # changes did not take effect".
-        taskkill /F /T /PID $procId 2>$null | Out-Null
-      }
-    }
+function Stop-DevLauncher([string]$PidFile, [string]$CommandLine) {
+  if (-not (Test-Path -LiteralPath $PidFile)) { return }
+  $launcherId = 0
+  if (-not [int]::TryParse((Get-Content -LiteralPath $PidFile -Raw), [ref]$launcherId)) { return }
+  if ($launcherId -le 0) { return }
+  # PIDs get recycled. Require the exact command, including the absolute
+  # checkout path, before terminating the launcher and its reload workers.
+  $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$launcherId" -ErrorAction Stop
+  if ($proc -and $proc.Name -eq "cmd.exe" -and $proc.CommandLine -eq $CommandLine) {
+    Write-Host "Stopping dev launcher PID $launcherId"
+    taskkill.exe /F /T /PID $launcherId | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not stop launcher PID $launcherId" }
   }
-  Start-Sleep -Seconds 1
-}
-
-function Stop-OrphanMultiprocessingWorkers {
-  # uvicorn --reload on Windows leaves spawn_main workers holding the socket
-  # after the reloader PID dies. netstat still attributes LISTENING to the dead
-  # parent, so Stop-PortListeners misses them and health checks look "fine"
-  # while new starts cannot bind or write logs.
-  Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-    Where-Object {
-      $_.CommandLine -and
-      $_.CommandLine -match "multiprocessing\.spawn" -and
-      $_.CommandLine -match "spawn_main"
-    } |
-    ForEach-Object {
-      $ppid = $null
-      if ($_.CommandLine -match "parent_pid=(\d+)") {
-        $ppid = [int]$Matches[1]
-      }
-      $parentAlive = $false
-      if ($ppid) {
-        $parentAlive = [bool](Get-Process -Id $ppid -ErrorAction SilentlyContinue)
-      }
-      if (-not $parentAlive) {
-        Write-Host "Stopping orphan spawn worker PID $($_.ProcessId) (dead parent $ppid)"
-        taskkill /F /T /PID $($_.ProcessId) 2>$null | Out-Null
-      }
-    }
-}
-
-function Stop-StraySsmServers {
-  # Belt and braces: a worker whose parent already died is no longer reported
-  # against the port, so match on the command line instead.
-  Get-CimInstance Win32_Process -Filter "Name like '%python%'" -ErrorAction SilentlyContinue |
-    Where-Object {
-      $_.CommandLine -and (
-        ($_.CommandLine -match "uvicorn" -and $_.CommandLine -match "app\.main:app") -or
-        ($_.CommandLine -match "uvicorn" -and $_.CommandLine -match "8080")
-      )
-    } |
-    ForEach-Object {
-      Write-Host "Stopping stray uvicorn PID $($_.ProcessId)"
-      taskkill /F /T /PID $($_.ProcessId) 2>$null | Out-Null
-    }
-  Stop-OrphanMultiprocessingWorkers
-  Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-    Where-Object {
-      $_.CommandLine -and (
-        ($_.CommandLine -match "vite" -and $_.CommandLine -match "5173") -or
-        ($_.CommandLine -match "npm run dev") -or
-        ($_.CommandLine -match "run-ui\.cmd") -or
-        ($_.CommandLine -match "run-api\.cmd")
-      )
-    } |
-    ForEach-Object {
-      Write-Host "Stopping stray UI/launcher PID $($_.ProcessId)"
-      taskkill /F /T /PID $($_.ProcessId) 2>$null | Out-Null
-    }
 }
 
 function Test-UrlReady([string]$Url) {
@@ -108,8 +50,6 @@ function Test-UrlReady([string]$Url) {
     $null = Invoke-WebRequest $Url -TimeoutSec 3 -UseBasicParsing
     return $true
   } catch {
-    # Non-2xx still means something is listening and answering.
-    if ($_.Exception.Response) { return $true }
     return $false
   }
 }
@@ -153,9 +93,16 @@ function Start-DetachedProcess {
     throw "$Name working directory missing: $WorkingDirectory"
   }
   # Parent is WmiPrvSE, not this shell - survives script exit and many job teardowns.
+  # WMI otherwise ignores session overrides. Pass them in memory so keys,
+  # passwords and values containing cmd metacharacters stay out of .cmd files.
+  $startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{
+    ShowWindow = [uint16]0
+    EnvironmentVariables = [string[]](Get-ChildItem Env: | ForEach-Object { "$($_.Name)=$($_.Value)" })
+  }
   $result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
     CommandLine      = $CommandLine
     CurrentDirectory = $WorkingDirectory
+    ProcessStartupInformation = $startup
   }
   if ($null -eq $result -or $result.ReturnValue -ne 0) {
     $code = if ($null -eq $result) { "null" } else { $result.ReturnValue }
@@ -184,15 +131,6 @@ function Wait-DevServer {
     if ($null -ne $Process) {
       $Process.Refresh()
       if ($Process.HasExited) {
-        # Launcher may exit while a child still serves (rare). Only treat as
-        # failure if the endpoint is also dead.
-        if ((Test-UrlReady $Url) -and (Test-PortListening $Port)) {
-          Start-Sleep -Seconds $SettleSeconds
-          if ((Test-UrlReady $Url) -and (Test-PortListening $Port)) {
-            Write-Host "$Name launcher exited but endpoint is healthy - treating as ready."
-            return $true
-          }
-        }
         $code = $Process.ExitCode
         Write-Host ""
         Write-Host "$Name process exited early (exit code $code)." -ForegroundColor Red
@@ -261,13 +199,8 @@ function Write-ApiLauncher {
   }
   $lines = @(
     "@echo off"
-    "set `"ADMIN_PASSWORD=$(Escape-CmdSetValue $env:ADMIN_PASSWORD)`""
-    "set `"SECRET_KEY=$(Escape-CmdSetValue $env:SECRET_KEY)`""
-    "set `"DATA_DIR=$(Escape-CmdSetValue $env:DATA_DIR)`""
-    "set `"PUBLIC_BASE_URL=$(Escape-CmdSetValue $env:PUBLIC_BASE_URL)`""
-    "set `"PYTHONPATH=$(Escape-CmdSetValue $env:PYTHONPATH)`""
     "cd /d `"$(Escape-CmdSetValue $root)`""
-    "`"$(Escape-CmdSetValue $py)`" -m uvicorn app.main:app --reload --reload-dir backend --host 127.0.0.1 --port 8080 --app-dir backend --timeout-keep-alive 75 1>`"$(Escape-CmdSetValue $apiOutLog)`" 2>`"$(Escape-CmdSetValue $apiErrLog)`""
+    "`"$(Escape-CmdSetValue $py)`" -m uvicorn app.main:app --reload --reload-dir backend --host 127.0.0.1 --port $ApiPort --app-dir backend --timeout-keep-alive 75 1>`"$(Escape-CmdSetValue $apiOutLog)`" 2>`"$(Escape-CmdSetValue $apiErrLog)`""
   )
   Set-Content -Path $Path -Value ($lines -join "`r`n") -Encoding ascii
 }
@@ -287,17 +220,31 @@ function Write-UiLauncher {
   Set-Content -Path $Path -Value ($lines -join "`r`n") -Encoding ascii
 }
 
-Write-Host "==> Freeing ports 8080 and 5173"
-Stop-PortListeners 8080, 5173
-Stop-StraySsmServers
-# Second pass after orphan workers die - releases sockets and log handles.
-Stop-PortListeners 8080, 5173
-Start-Sleep -Seconds 1
+$apiCmd = "cmd.exe /c `"$(Escape-CmdSetValue $apiLauncher)`""
+$uiCmd = "cmd.exe /c `"$(Escape-CmdSetValue $uiLauncher)`""
 
+Stop-DevLauncher $apiPidFile $apiCmd
+Stop-DevLauncher $uiPidFile $uiCmd
+if ($Stop) { exit 0 }
+foreach ($port in @($ApiPort, $UiPort)) {
+  if (Test-PortListening $port) {
+    throw "Port $port is already in use. Choose unused ports with -ApiPort and -UiPort."
+  }
+}
+
+$env:SSM_DEV_API_PORT = "$ApiPort"
+$env:SSM_DEV_UI_PORT = "$UiPort"
 $env:ADMIN_PASSWORD = if ($env:ADMIN_PASSWORD) { $env:ADMIN_PASSWORD } else { "admin" }
-$env:SECRET_KEY = if ($env:SECRET_KEY) { $env:SECRET_KEY } else { "dev-secret" }
-$env:DATA_DIR = (Resolve-Path ".\data").Path
-$env:PUBLIC_BASE_URL = if ($env:PUBLIC_BASE_URL) { $env:PUBLIC_BASE_URL } else { "http://127.0.0.1:5173" }
+$env:DATA_DIR = if ($env:DATA_DIR) { $env:DATA_DIR } else { Join-Path $root "data" }
+New-Item -ItemType Directory -Force -Path $env:DATA_DIR -ErrorAction Stop | Out-Null
+if (-not $env:SECRET_KEY) {
+  $keyPath = Join-Path $env:DATA_DIR ".dev_session_key"
+  if (-not (Test-Path -LiteralPath $keyPath)) {
+    [guid]::NewGuid().ToString("N") | Set-Content -LiteralPath $keyPath -Encoding ascii -ErrorAction Stop
+  }
+  $env:SECRET_KEY = (Get-Content -LiteralPath $keyPath -Raw -ErrorAction Stop).Trim()
+}
+$env:PUBLIC_BASE_URL = if ($env:PUBLIC_BASE_URL) { $env:PUBLIC_BASE_URL } else { "http://127.0.0.1:$UiPort" }
 
 # Turnstile and SMTP stay off locally unless you export them before running this.
 # To exercise the widget without registering localhost on the real widget, use
@@ -357,10 +304,7 @@ $frontendDir = Join-Path $root "frontend"
 Write-ApiLauncher -Path $apiLauncher
 Write-UiLauncher -Path $uiLauncher
 
-$apiCmd = "cmd.exe /c `"$(Escape-CmdSetValue $apiLauncher)`""
-$uiCmd = "cmd.exe /c `"$(Escape-CmdSetValue $uiLauncher)`""
-
-Write-Host "==> Starting API  http://127.0.0.1:8080"
+Write-Host "==> Starting API  http://127.0.0.1:$ApiPort"
 Write-Host "    logs: $apiOutLog"
 Write-Host "          $apiErrLog"
 Write-Host "    launcher: $apiLauncher"
@@ -373,7 +317,7 @@ try {
 $apiProc.Id | Set-Content -Path $apiPidFile -Encoding ascii
 Write-Host "    pid:  $($apiProc.Id)"
 
-Write-Host "==> Starting UI   http://127.0.0.1:5173"
+Write-Host "==> Starting UI   http://127.0.0.1:$UiPort"
 Write-Host "    log:  $uiLog"
 Write-Host "    launcher: $uiLauncher"
 try {
@@ -382,7 +326,7 @@ try {
   Write-Host "UI spawn FAILED: $($_.Exception.Message)" -ForegroundColor Red
   Show-LogTail $uiLog
   if ($apiProc -and -not $apiProc.HasExited) {
-    taskkill /F /T /PID $apiProc.Id 2>$null | Out-Null
+    Stop-DevLauncher $apiPidFile $apiCmd
   }
   exit 1
 }
@@ -392,21 +336,21 @@ Write-Host "    pid:  $($uiProc.Id)"
 Write-Host ""
 Write-Host "Waiting for both servers (process + port + HTTP, with settle recheck)..."
 
-$apiUp = Wait-DevServer -Name "API" -Url "http://127.0.0.1:8080/api/health" -Port 8080 `
+$apiUp = Wait-DevServer -Name "API" -Url "http://127.0.0.1:$ApiPort/api/health" -Port $ApiPort `
   -Process $apiProc -LogPaths @($apiErrLog, $apiOutLog)
-$uiUp = Wait-DevServer -Name "UI" -Url "http://127.0.0.1:5173/" -Port 5173 `
+$uiUp = Wait-DevServer -Name "UI" -Url "http://127.0.0.1:$UiPort/" -Port $UiPort `
   -Process $uiProc -LogPaths @($uiLog)
 
 Write-Host ""
 if ($apiUp) {
-  Write-Host "  API: http://127.0.0.1:8080/   ready (PID $($apiProc.Id))"
+  Write-Host "  API: http://127.0.0.1:$ApiPort/   ready (PID $($apiProc.Id))"
 } else {
-  Write-Host "  API: http://127.0.0.1:8080/   FAILED" -ForegroundColor Red
+  Write-Host "  API: http://127.0.0.1:$ApiPort/   FAILED" -ForegroundColor Red
 }
 if ($uiUp) {
-  Write-Host "  UI:  http://127.0.0.1:5173/   ready (PID $($uiProc.Id))"
+  Write-Host "  UI:  http://127.0.0.1:$UiPort/   ready (PID $($uiProc.Id))"
 } else {
-  Write-Host "  UI:  http://127.0.0.1:5173/   FAILED" -ForegroundColor Red
+  Write-Host "  UI:  http://127.0.0.1:$UiPort/   FAILED" -ForegroundColor Red
 }
 
 if ($apiUp -and $uiUp) {

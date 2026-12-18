@@ -44,17 +44,18 @@ export default defineConfig({
       // stay above keepAliveTimeout.
       name: "dev-server-keepalive",
       configureServer(server) {
-        if (!server.httpServer) return;
+        if (!server.httpServer || !("keepAliveTimeout" in server.httpServer)) return;
         server.httpServer.keepAliveTimeout = 75_000;
         server.httpServer.headersTimeout = 80_000;
       },
     },
   ],
   server: {
-    port: 5173,
+    port: Number(process.env.SSM_DEV_UI_PORT || 5173),
+    strictPort: true,
     proxy: {
       "/api": {
-        target: "http://127.0.0.1:8080",
+        target: `http://127.0.0.1:${Number(process.env.SSM_DEV_API_PORT || 8080)}`,
         changeOrigin: true,
         agent: apiKeepAlive,
         configure(proxy) {

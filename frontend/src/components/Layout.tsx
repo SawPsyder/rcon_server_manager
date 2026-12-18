@@ -1,12 +1,23 @@
+import { useRef, useState } from "react";
 import { NavLink, Outlet } from "react-router-dom";
 import { useAuth } from "../auth";
 
 export default function Layout() {
   const { logout, user, isAdmin } = useAuth();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const toggle = useRef<HTMLButtonElement>(null);
 
   return (
     <div className="app-shell">
-      <header className="topbar">
+      <header
+        className="topbar"
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && menuOpen) {
+            setMenuOpen(false);
+            toggle.current?.focus();
+          }
+        }}
+      >
         <div className="brand">
           <span className="brand-mark">RM</span>
           <div>
@@ -14,7 +25,24 @@ export default function Layout() {
             <div className="brand-sub">Query · RCON · Stats</div>
           </div>
         </div>
-        <nav className="nav">
+        <button
+          ref={toggle}
+          type="button"
+          className="btn ghost nav-toggle"
+          aria-expanded={menuOpen}
+          aria-controls="main-nav"
+          onClick={() => setMenuOpen(!menuOpen)}
+        >
+          Menu
+        </button>
+        <nav
+          id="main-nav"
+          aria-label="Main"
+          className={menuOpen ? "nav open" : "nav"}
+          onClick={(event) => {
+            if (event.target instanceof Element && event.target.closest("a, button")) setMenuOpen(false);
+          }}
+        >
           <NavLink to="/" end>
             Dashboard
           </NavLink>

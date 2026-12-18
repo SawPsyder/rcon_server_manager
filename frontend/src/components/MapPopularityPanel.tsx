@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, MapStats, StatsRange } from "../api";
+import { api, ApiError, MapStats, StatsRange } from "../api";
 
 const RANGES: { value: StatsRange; label: string }[] = [
   { value: "24h", label: "24h" },
@@ -57,6 +57,11 @@ export default function MapPopularityPanel({
       setStats(data);
     } catch (e) {
       if (gen !== loadGen.current) return;
+      if (statsShareToken && e instanceof ApiError && e.status === 404) {
+        setStats(null);
+        setError("Map ranking is no longer shared.");
+        return;
+      }
       setError(e instanceof Error ? e.message : String(e));
     }
   }, [hasSource, statsShareToken, serverId, range, combineModes]);
@@ -115,7 +120,7 @@ export default function MapPopularityPanel({
 
       {!error && rows.length === 0 ? (
         <p className="muted" style={{ marginTop: "0.75rem", marginBottom: 0 }}>
-          No map-tagged playtime in this range yet.
+          {stats ? "No map-tagged playtime in this range yet." : "Loading map data…"}
         </p>
       ) : null}
 

@@ -130,8 +130,8 @@ export default function LoginPage() {
 
   const alerts = (
     <>
-      {notice && <div className="alert ok">{notice}</div>}
-      {error && <div className="alert error">{error}</div>}
+      {notice && <div role="status" className="alert ok">{notice}</div>}
+      {error && <div role="alert" className="alert error">{error}</div>}
     </>
   );
 

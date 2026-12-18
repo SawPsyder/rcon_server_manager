@@ -90,6 +90,7 @@ export default function DuneAdminPanel({ serverId, onChanged, players = [] }: Pr
   const [notice, setNotice] = useState("");
 
   const [mapKey, setMapKey] = useState<DuneMapKey>("HaggaBasin");
+  const [mapError, setMapError] = useState("");
   const [markers, setMarkers] = useState<DuneMapMarker[]>([]);
   const [locations, setLocations] = useState<DuneMapLocation[]>([]);
   const [target, setTarget] = useState("");
@@ -107,13 +108,19 @@ export default function DuneAdminPanel({ serverId, onChanged, players = [] }: Pr
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   const run = useCallback(
-    async <T,>(fn: () => Promise<T>, okMsg?: string): Promise<T | null> => {
+    async <T extends { ok: boolean; detail?: string; requires_confirmation?: boolean; errors?: unknown[] }>(
+      fn: () => Promise<T>,
+      okMsg?: string
+    ): Promise<T | null> => {
       setBusy(true);
       setError("");
       setNotice("");
       try {
         const result = await fn();
-        if (okMsg) setNotice(okMsg);
+        if (result.ok === false && !result.requires_confirmation && !result.errors?.length) {
+          throw new Error(result.detail || "The server rejected the request.");
+        }
+        if (okMsg && result.ok !== false) setNotice(okMsg);
         return result;
       } catch (err) {
         setError(errorText(err));
@@ -124,19 +131,6 @@ export default function DuneAdminPanel({ serverId, onChanged, players = [] }: Pr
     },
     []
   );
-
-  const loadMap = useCallback(async () => {
-    try {
-      const [m, l] = await Promise.all([
-        api.dune.markers(serverId, mapKey),
-        api.dune.locations(serverId),
-      ]);
-      setMarkers(m.markers || []);
-      setLocations(l.locations || []);
-    } catch (err) {
-      setError(errorText(err));
-    }
-  }, [serverId, mapKey]);
 
   const loadInstances = useCallback(async () => {
     try {
@@ -178,16 +172,42 @@ export default function DuneAdminPanel({ serverId, onChanged, players = [] }: Pr
   }, [serverId]);
 
   useEffect(() => {
-    if (tab === "map") void loadMap();
     if (tab === "instances" && grid === null) void loadInstances();
     if (tab === "settings" && settings === null) void loadSettings();
-  }, [tab, loadMap, loadInstances, loadSettings, grid, settings]);
+  }, [tab, loadInstances, loadSettings, grid, settings]);
 
   useEffect(() => {
-    if (tab !== "map") return;
-    const timer = setInterval(() => void loadMap(), MAP_POLL_MS);
-    return () => clearInterval(timer);
-  }, [tab, loadMap]);
+    // Cancel stale reads when switching regions or editing a location.
+    if (tab !== "map" || busy) return;
+    let active = true;
+    let timer: number | undefined;
+    const loadMap = async () => {
+      try {
+        const [m, l] = await Promise.all([
+          api.dune.markers(serverId, mapKey),
+          api.dune.locations(serverId),
+        ]);
+        if (!active) return;
+        setMarkers(m.markers || []);
+        setLocations(l.locations || []);
+        setMapError("");
+      } catch (err) {
+        if (active) setMapError(errorText(err));
+      }
+      if (active) timer = window.setTimeout(loadMap, MAP_POLL_MS);
+    };
+    void loadMap();
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [tab, serverId, mapKey, busy]);
+
+  const clearPick = () => {
+    setPickMode(false);
+    setPending(null);
+    setPendingName("");
+  };
 
   const savePending = async () => {
     if (!pending || !pendingName.trim()) return;
@@ -201,9 +221,7 @@ export default function DuneAdminPanel({ serverId, onChanged, players = [] }: Pr
     const result = await run(() => api.dune.addLocation(serverId, loc), `Saved ${loc.name}.`);
     if (result) {
       setLocations(result.locations || []);
-      setPending(null);
-      setPendingName("");
-      setPickMode(false);
+      clearPick();
     }
   };
 
@@ -231,8 +249,8 @@ export default function DuneAdminPanel({ serverId, onChanged, players = [] }: Pr
     if (action.requires_confirmation) {
       const n = action.players ?? 0;
       if (!confirm(`${n} player(s) online. ${message}`)) return false;
-      const again = await retry();
-      return again.ok;
+      const again = await run(retry);
+      return again?.ok === true;
     }
     return action.ok;
   };
@@ -412,11 +430,12 @@ export default function DuneAdminPanel({ serverId, onChanged, players = [] }: Pr
         </div>
       </div>
 
-      {error && <div className="alert error">{error}</div>}
-      {notice && <div className="alert">{notice}</div>}
+      {error && <div className="alert error" role="alert">{error}</div>}
+      {notice && <div className="alert" role="status">{notice}</div>}
 
       {tab === "map" && (
         <div className="stack pw-map-section" style={{ marginTop: "0.75rem" }}>
+          {mapError && <div className="alert error" role="alert">{mapError}</div>}
           <div className="row wrap">
             {DUNE_MAPS.map((m) => (
               <button
@@ -424,7 +443,14 @@ export default function DuneAdminPanel({ serverId, onChanged, players = [] }: Pr
                 type="button"
                 className={`btn small ${mapKey === m.key ? "primary" : "ghost"}`}
                 title={m.liveData ? undefined : "No player positions on this map"}
-                onClick={() => setMapKey(m.key)}
+                aria-pressed={mapKey === m.key}
+                onClick={() => {
+                  if (m.key === mapKey) return;
+                  clearPick();
+                  setMarkers([]);
+                  setMapError("");
+                  setMapKey(m.key);
+                }}
               >
                 {m.label}
                 {m.liveData ? "" : " *"}
@@ -434,8 +460,8 @@ export default function DuneAdminPanel({ serverId, onChanged, players = [] }: Pr
               type="button"
               className={`btn small ${pickMode ? "primary" : "ghost"}`}
               onClick={() => {
-                setPickMode(!pickMode);
-                setPending(null);
+                if (pickMode) clearPick();
+                else setPickMode(true);
               }}
             >
               {pickMode ? "Picking…" : "Add location"}
@@ -474,7 +500,7 @@ export default function DuneAdminPanel({ serverId, onChanged, players = [] }: Pr
               <button className="btn primary" type="button" disabled={!pendingName.trim() || busy} onClick={() => void savePending()}>
                 Save
               </button>
-              <button className="btn ghost" type="button" onClick={() => { setPending(null); setPendingName(""); }}>
+              <button className="btn ghost" type="button" onClick={clearPick}>
                 Cancel
               </button>
             </div>

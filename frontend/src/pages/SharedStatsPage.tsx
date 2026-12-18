@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import {
   api,
   ApiError,
   PublicLeaderboard,
   PublicRosterPlayer,
-  PublicStatsMeta,
 } from "../api";
 import MapPopularityPanel from "../components/MapPopularityPanel";
+import { flagEnabled, usePlainEmbed, usePublicShare } from "../lib/usePublicShare";
 import PlayerStatsChart from "../components/PlayerStatsChart";
 
 const ROSTER_REFRESH_MS = 60_000;
@@ -19,15 +19,6 @@ const CHART_REFRESH_MS = 5 * 60_000;
  *   nobg=1     Transparent page / html / body background (embed-friendly)
  *   notitle=1  Hide the server name heading
  */
-
-function flagEnabled(params: URLSearchParams, name: string): boolean {
-  if (!params.has(name)) return false;
-  const raw = params.get(name);
-  if (raw == null || raw.trim() === "") return true;
-  const v = raw.trim().toLowerCase();
-  if (v === "0" || v === "false" || v === "no" || v === "off") return false;
-  return v === "1" || v === "true" || v === "yes" || v === "on";
-}
 
 function extraLabel(key: string): string {
   const known: Record<string, string> = {
@@ -54,12 +45,13 @@ function rankClass(rank: number | null | undefined): string {
 export default function SharedStatsPage() {
   const { token } = useParams<{ token: string }>();
   const [searchParams] = useSearchParams();
-  const [meta, setMeta] = useState<PublicStatsMeta | null>(null);
-  const [roster, setRoster] = useState<PublicRosterPlayer[]>([]);
+  const { meta, error, missing, retry, revoke } = usePublicShare(
+    token, api.publicStatsMeta, "Stats", ROSTER_REFRESH_MS
+  );
+  const [roster, setRoster] = useState<PublicRosterPlayer[] | null>(null);
   const [board, setBoard] = useState<PublicLeaderboard | null>(null);
-  const [error, setError] = useState("");
-  const [missing, setMissing] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [tableError, setTableError] = useState("");
+  const page = useRef<HTMLDivElement>(null);
 
   const hideTitle =
     flagEnabled(searchParams, "notitle") || flagEnabled(searchParams, "no_title");
@@ -77,21 +69,32 @@ export default function SharedStatsPage() {
     .filter(Boolean)
     .join(" ");
 
+  usePlainEmbed(plain);
+
   useEffect(() => {
-    if (!plain) return;
-    const root = document.documentElement;
-    const body = document.body;
-    root.classList.add("shared-embed-plain");
-    body.classList.add("shared-embed-plain");
-    return () => {
-      root.classList.remove("shared-embed-plain");
-      body.classList.remove("shared-embed-plain");
-    };
-  }, [plain]);
+    const element = page.current;
+    if (!element || window.parent === window) return;
+    let targetOrigin = "*";
+    if (document.referrer) {
+      const origin = new URL(document.referrer).origin;
+      if (origin !== "null") targetOrigin = origin;
+    }
+    // scrollHeight on the document is at least the iframe height, so it
+    // cannot shrink after players leave or a shorter range is selected.
+    let lastHeight = 0;
+    const observer = new ResizeObserver(() => {
+      const height = Math.ceil(element.getBoundingClientRect().height);
+      if (height === lastHeight || !height) return;
+      lastHeight = height;
+      window.parent.postMessage({ type: "rcon:stats:resize", height }, targetOrigin);
+    });
+    observer.observe(element, { box: "border-box" });
+    return () => observer.disconnect();
+  }, []);
 
   const extraKeys = useMemo(() => {
     const keys: string[] = [];
-    for (const p of roster) {
+    for (const p of roster ?? []) {
       for (const key of Object.keys(p.extra || {})) {
         if (!keys.includes(key)) keys.push(key);
       }
@@ -99,104 +102,56 @@ export default function SharedStatsPage() {
     return keys;
   }, [roster]);
 
-  const loadMeta = useCallback(async () => {
-    if (!token) {
-      setError("Invalid link");
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    setError("");
-    try {
-      const next = await api.publicStatsMeta(token);
-      setMissing(false);
-      setMeta(next);
-      document.title = `${next.server_name || "Server"} · Stats`;
-    } catch (e) {
-      // Only a 404 means revoked/invalid. A 429 or a restarting backend must
-      // not tell the viewer their link is dead.
-      const gone = e instanceof ApiError && e.status === 404;
-      setMissing(gone);
-      setError(e instanceof Error ? e.message : String(e));
-      setMeta((prev) => {
-        if (prev) return prev;
-        document.title = gone ? "Dashboard not found" : "Stats unavailable";
-        return null;
-      });
-    } finally {
-      setLoading(false);
-    }
-  }, [token]);
-
-  const tablesGen = useRef(0);
-
-  const loadTables = useCallback(async () => {
+  // Refresh the tables with each successful metadata poll. This also picks
+  // up permission changes such as disabling the map ranking on a live link.
+  useEffect(() => {
     if (!token || !meta) return;
-    const gen = ++tablesGen.current;
-    let failed = "";
-    try {
-      const boardOut = await api.publicStatsLeaderboard(token);
-      if (gen !== tablesGen.current) return;
-      setBoard(boardOut);
-    } catch (e) {
-      failed = e instanceof Error ? e.message : String(e);
-    }
-    if (!meta.features.structured_player_list) {
-      if (gen !== tablesGen.current) return;
-      setRoster((prev) => (prev.length === 0 ? prev : []));
-      setError(failed);
-      return;
-    }
-    try {
-      const rosterOut = await api.publicStatsRoster(token);
-      if (gen !== tablesGen.current) return;
-      setRoster(rosterOut.players || []);
-    } catch (e) {
-      failed = failed || (e instanceof Error ? e.message : String(e));
-    }
-    if (gen !== tablesGen.current) return;
-    setError(failed);
-  }, [token, meta]);
-
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      await loadMeta();
-      if (cancelled) return;
-    })();
-    return () => {
-      cancelled = true;
+    let active = true;
+    const load = async () => {
+      const [leaders, online] = await Promise.allSettled([
+        api.publicStatsLeaderboard(token),
+        meta.features.structured_player_list ? api.publicStatsRoster(token) : null,
+      ]);
+      if (!active) return;
+      let failed = "";
+      for (const result of [leaders, online]) {
+        if (result.status !== "rejected") continue;
+        const reason = result.reason;
+        if (reason instanceof ApiError && reason.status === 404) {
+          revoke();
+          return;
+        }
+        failed = reason instanceof Error ? reason.message : String(reason);
+      }
+      if (leaders.status === "fulfilled") setBoard(leaders.value);
+      if (online.status === "fulfilled") setRoster(online.value?.players ?? []);
+      setTableError(failed);
     };
-  }, [loadMeta]);
-
-  useEffect(() => {
-    if (!meta || !token) return;
-    loadTables();
-    const t = window.setInterval(loadTables, ROSTER_REFRESH_MS);
-    return () => window.clearInterval(t);
-  }, [meta, token, loadTables]);
+    void load();
+    return () => { active = false; };
+  }, [meta, token, revoke]);
 
   if (!token) {
     return (
-      <div className={pageClass}>
+      <div ref={page} className={pageClass}>
         <div className="card">Invalid link</div>
       </div>
     );
   }
 
-  if (loading) {
+  if (!meta && !missing && !error) {
     return (
-      <div className={pageClass}>
-        <div className="center-screen" style={{ minHeight: "40vh" }}>
+      <div ref={page} className={pageClass}>
+        <div className="center-screen" style={{ minHeight: "8rem" }}>
           <div className="spinner" />
         </div>
       </div>
     );
   }
 
-  if (error && !meta) {
+  if (!meta) {
     return (
-      <div className={pageClass}>
+      <div ref={page} className={pageClass}>
         <div className="card">
           <h1 className="shared-chart-title">Unavailable</h1>
           <p className="muted" style={{ margin: 0 }}>
@@ -209,7 +164,7 @@ export default function SharedStatsPage() {
               type="button"
               className="btn small ghost"
               style={{ marginTop: "0.75rem" }}
-              onClick={() => void loadMeta()}
+              onClick={retry}
             >
               Try again
             </button>
@@ -219,18 +174,19 @@ export default function SharedStatsPage() {
     );
   }
 
-  const showScore = Boolean(meta?.features.player_score);
-  const showRoster = Boolean(meta?.features.structured_player_list);
-  const showMaps = Boolean(meta?.include_map_ranking && meta?.features.map_ranking);
+  const showScore = Boolean(meta.features.player_score);
+  const showRoster = Boolean(meta.features.structured_player_list);
+  const showMaps = Boolean(meta.include_map_ranking && meta.features.map_ranking);
 
   return (
-    <div className={pageClass}>
+    <div ref={page} className={pageClass}>
       <header className="shared-chart-header">
-        <h1 className="shared-chart-title">{meta?.server_name || "Server"}</h1>
+        <h1 className="shared-chart-title">{meta.server_name || "Server"}</h1>
       </header>
 
       <PlayerStatsChart
         statsShareToken={token}
+        onRevoked={revoke}
         refreshMs={CHART_REFRESH_MS}
       />
 
@@ -253,13 +209,13 @@ export default function SharedStatsPage() {
                 </tr>
               </thead>
               <tbody>
-                {roster.length === 0 ? (
+                {!roster?.length ? (
                   <tr>
                     <td
                       colSpan={5 + (showScore ? 1 : 0) + extraKeys.length}
                       className="muted"
                     >
-                      No players online
+                      {roster ? "No players online" : tableError ? "Roster unavailable" : "Loading players…"}
                     </td>
                   </tr>
                 ) : (
@@ -314,7 +270,7 @@ export default function SharedStatsPage() {
               {!board || board.players.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="muted">
-                    No tracked players yet
+                    {board ? "No tracked players yet" : tableError ? "Leaderboard unavailable" : "Loading leaderboard…"}
                   </td>
                 </tr>
               ) : (
@@ -329,11 +285,6 @@ export default function SharedStatsPage() {
                     </td>
                     <td>
                       <strong>{p.display_name}</strong>
-                      {p.online ? (
-                        <span className="muted" style={{ marginLeft: "0.4rem" }}>
-                          online
-                        </span>
-                      ) : null}
                     </td>
                     <td>{p.total_pretty}</td>
                     <td>{p.visit_count}</td>
@@ -352,9 +303,9 @@ export default function SharedStatsPage() {
         <MapPopularityPanel statsShareToken={token} refreshMs={CHART_REFRESH_MS} />
       ) : null}
 
-      {error && meta ? (
+      {error || tableError ? (
         <div className="alert error" style={{ marginTop: "0.75rem" }}>
-          {error}
+          Could not refresh the dashboard. {error || tableError}
         </div>
       ) : null}
     </div>

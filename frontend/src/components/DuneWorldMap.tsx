@@ -11,7 +11,6 @@ import {
   DD_GRID,
   DD_ROWS,
   DUNE_MAPS,
-  type DuneMapCfg,
   type DuneMapKey,
   pctToWorld,
   sectorFor,
@@ -55,7 +54,7 @@ export default function DuneWorldMap({
   const stageRef = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<View>(HOME);
   const [box, setBox] = useState({ w: 0, h: 0 });
-  const drag = useRef({ active: false, x: 0, y: 0, moved: false });
+  const drag = useRef({ pointer: -1, x: 0, y: 0, moved: false });
 
   // Stage keeps the image's own aspect, longest edge BASE_PX, then scales to
   // fit the panel: zoom 1 = the whole region visible, centred.
@@ -113,23 +112,27 @@ export default function DuneWorldMap({
   }, []);
 
   function onPointerDown(e: ReactPointerEvent) {
-    drag.current = { active: true, x: e.clientX, y: e.clientY, moved: false };
+    if (!e.isPrimary || e.button !== 0) return;
+    drag.current = { pointer: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
     (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
   }
   function onPointerMove(e: ReactPointerEvent) {
-    if (!drag.current.active) return;
+    if (drag.current.pointer !== e.pointerId) return;
     const dx = e.clientX - drag.current.x;
     const dy = e.clientY - drag.current.y;
-    if (Math.abs(dx) > 3 || Math.abs(dy) > 3) drag.current.moved = true;
+    if (!drag.current.moved && Math.abs(dx) <= 3 && Math.abs(dy) <= 3) return;
+    drag.current.moved = true;
     drag.current.x = e.clientX;
     drag.current.y = e.clientY;
     setView((v) => ({ ...v, x: v.x + dx, y: v.y + dy }));
   }
   function onPointerUp(e: ReactPointerEvent) {
+    if (drag.current.pointer !== e.pointerId) return;
     const wasDrag = drag.current.moved;
-    drag.current.active = false;
+    drag.current.pointer = -1;
     if (!wasDrag && pickMode && stageRef.current) {
       const rect = stageRef.current.getBoundingClientRect();
+      if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) return;
       onPick(pctToWorld(e.clientX, e.clientY, rect, cfg));
     }
   }
@@ -194,6 +197,9 @@ export default function DuneWorldMap({
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
+        onLostPointerCapture={(e) => {
+          if (drag.current.pointer === e.pointerId) drag.current.pointer = -1;
+        }}
       >
         <div
           ref={stageRef}

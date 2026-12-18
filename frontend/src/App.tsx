@@ -1,20 +1,22 @@
-import { Navigate, Route, Routes } from "react-router-dom";
-import { useAuth } from "./auth";
+import { lazy, Suspense } from "react";
+import { Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
+import { AuthProvider, useAuth } from "./auth";
 import Layout from "./components/Layout";
-import AccountPage from "./pages/AccountPage";
 import LoginPage from "./pages/LoginPage";
-import OverviewPage from "./pages/OverviewPage";
-import PlayersPage from "./pages/PlayersPage";
-import ResetPasswordPage from "./pages/ResetPasswordPage";
-import ServerDetailPage from "./pages/ServerDetailPage";
-import ServersPage from "./pages/ServersPage";
-import SettingsPage from "./pages/SettingsPage";
-import ServerMapPage from "./pages/ServerMapPage";
-import SharedChartPage from "./pages/SharedChartPage";
-import SharedMapPage from "./pages/SharedMapPage";
-import SharedStatsPage from "./pages/SharedStatsPage";
-import SchedulesPage from "./pages/SchedulesPage";
-import UsersPage from "./pages/UsersPage";
+
+const AccountPage = lazy(() => import("./pages/AccountPage"));
+const OverviewPage = lazy(() => import("./pages/OverviewPage"));
+const PlayersPage = lazy(() => import("./pages/PlayersPage"));
+const ResetPasswordPage = lazy(() => import("./pages/ResetPasswordPage"));
+const ServerDetailPage = lazy(() => import("./pages/ServerDetailPage"));
+const ServersPage = lazy(() => import("./pages/ServersPage"));
+const SettingsPage = lazy(() => import("./pages/SettingsPage"));
+const ServerMapPage = lazy(() => import("./pages/ServerMapPage"));
+const SharedChartPage = lazy(() => import("./pages/SharedChartPage"));
+const SharedMapPage = lazy(() => import("./pages/SharedMapPage"));
+const SharedStatsPage = lazy(() => import("./pages/SharedStatsPage"));
+const SchedulesPage = lazy(() => import("./pages/SchedulesPage"));
+const UsersPage = lazy(() => import("./pages/UsersPage"));
 
 function Loading() {
   return (
@@ -25,20 +27,11 @@ function Loading() {
   );
 }
 
-function Protected({ children }: { children: React.ReactNode }) {
-  const { loading, authenticated } = useAuth();
-  if (loading) return <Loading />;
-  if (!authenticated) return <Navigate to="/login" replace />;
-  return <>{children}</>;
-}
-
-/** Admin-only pages. Shows an explanation rather than bouncing silently -
- *  a redirect with no reason reads as a bug. */
-function AdminOnly({ children }: { children: React.ReactNode }) {
+function Protected({ admin = false }: { admin?: boolean }) {
   const { loading, authenticated, isAdmin } = useAuth();
   if (loading) return <Loading />;
   if (!authenticated) return <Navigate to="/login" replace />;
-  if (!isAdmin) {
+  if (admin && !isAdmin) {
     return (
       <section className="card">
         <h2>Not available</h2>
@@ -48,70 +41,44 @@ function AdminOnly({ children }: { children: React.ReactNode }) {
       </section>
     );
   }
-  return <>{children}</>;
+  return <Outlet />;
 }
 
 export default function App() {
+  // Remount when the server or token changes so pending requests, selections
+  // and forms from the previous page never carry over to another server.
+  const { pathname } = useLocation();
   return (
-    <Routes>
-      <Route path="/login" element={<LoginPage />} />
-      {/* Public share - no session required */}
-      <Route path="/share/c/:token" element={<SharedChartPage />} />
-      <Route path="/share/m/:token" element={<SharedMapPage />} />
-      <Route path="/share/s/:token" element={<SharedStatsPage />} />
-      {/* Invite and reset links land here before the user has an account */}
-      <Route path="/invite/:token" element={<ResetPasswordPage invite />} />
-      <Route path="/reset/:token" element={<ResetPasswordPage />} />
-      {/* Admin full-page map (same tab; “← Server” to return) */}
-      <Route
-        path="/server/:serverId/map"
-        element={
-          <Protected>
-            <ServerMapPage />
-          </Protected>
-        }
-      />
-      <Route
-        path="/"
-        element={
-          <Protected>
-            <Layout />
-          </Protected>
-        }
-      >
-        <Route index element={<OverviewPage />} />
-        <Route path="players" element={<PlayersPage />} />
-        <Route path="server/:serverId" element={<ServerDetailPage />} />
-        <Route path="account" element={<AccountPage />} />
-        {/* Connection settings and user administration are admin-only. The
-            backend enforces this too; these guards just avoid dead pages. */}
-        <Route
-          path="servers"
-          element={
-            <AdminOnly>
-              <ServersPage />
-            </AdminOnly>
-          }
-        />
-        <Route
-          path="users"
-          element={
-            <AdminOnly>
-              <UsersPage />
-            </AdminOnly>
-          }
-        />
-        <Route
-          path="schedules"
-          element={
-            <AdminOnly>
-              <SchedulesPage />
-            </AdminOnly>
-          }
-        />
-        <Route path="settings" element={<SettingsPage />} />
-      </Route>
-      <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
+    <Suspense fallback={<Loading />}>
+      <Routes>
+        <Route path="/share/c/:token" element={<SharedChartPage key={pathname} />} />
+        <Route path="/share/m/:token" element={<SharedMapPage key={pathname} />} />
+        <Route path="/share/s/:token" element={<SharedStatsPage key={pathname} />} />
+        <Route path="/share/*" element={<div className="center-screen">Invalid share link</div>} />
+
+        {/* Public embeds never need to fetch account information. */}
+        <Route element={<AuthProvider><Outlet /></AuthProvider>}>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/invite/:token" element={<ResetPasswordPage key={pathname} invite />} />
+          <Route path="/reset/:token" element={<ResetPasswordPage key={pathname} />} />
+          <Route element={<Protected />}>
+            <Route path="/server/:serverId/map" element={<ServerMapPage key={pathname} />} />
+            <Route path="/" element={<Layout />}>
+              <Route index element={<OverviewPage />} />
+              <Route path="players" element={<PlayersPage />} />
+              <Route path="server/:serverId" element={<ServerDetailPage key={pathname} />} />
+              <Route path="account" element={<AccountPage />} />
+              <Route path="settings" element={<SettingsPage />} />
+              <Route element={<Protected admin />}>
+                <Route path="servers" element={<ServersPage />} />
+                <Route path="users" element={<UsersPage />} />
+                <Route path="schedules" element={<SchedulesPage />} />
+              </Route>
+            </Route>
+          </Route>
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Route>
+      </Routes>
+    </Suspense>
   );
 }
