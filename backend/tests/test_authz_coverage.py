@@ -7,7 +7,7 @@ rest of the suite.
 """
 
 from fastapi.dependencies.models import Dependant
-from fastapi.routing import APIRoute
+from fastapi.routing import APIRoute, RouteContext, iter_route_contexts
 
 from app.deps import get_current_user, require_admin, require_server_scope
 from app.main import app
@@ -51,11 +51,13 @@ def _dependency_calls(dependant: Dependant) -> set:
     return found
 
 
-def _api_routes() -> list[APIRoute]:
+def _api_routes() -> list[RouteContext]:
+    # Included routers have their own route tables. Check the effective
+    # dependencies, including guards added at app.include_router() time.
     return [
         r
-        for r in app.routes
-        if isinstance(r, APIRoute) and r.path.startswith("/api/")
+        for r in iter_route_contexts(app.routes)
+        if isinstance(r.original_route, APIRoute) and r.path.startswith("/api/")
     ]
 
 

@@ -13,12 +13,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from sqlalchemy.orm import Session
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, defer
 
-from app.models import IdentityCache, PlayerServerStats, Server
+from app.models import IdentityCache, PlayerCountSample, PlayerServerStats, Server
 from app.services.identity import parse_net_id
-from app.services.identity_links import list_group_members, load_link_map, person_key
-from app.services.presence import format_duration, format_last_seen
+from app.services.identity_links import load_link_map, person_key
+from app.services.presence import competition_ranks, format_ago, format_duration, session_is_current
 
 SortKey = Literal["total_seconds", "last_seen_at", "name", "visit_count"]
 
@@ -78,27 +79,6 @@ def _aware(dt: datetime | None) -> datetime | None:
     return dt
 
 
-def _identity_key(net_id: str) -> tuple[str, str] | None:
-    parsed = parse_net_id(net_id)
-    if parsed is None:
-        return None
-    return parsed
-
-
-def _competition_ranks(scored: list[tuple[str, int]]) -> dict[str, int]:
-    """Competition ranking 1,2,2,4 on (key, score desc, key asc)."""
-    ordered = sorted(scored, key=lambda x: (-x[1], x[0]))
-    ranks: dict[str, int] = {}
-    prev_score: int | None = None
-    prev_rank = 0
-    for index, (key, score) in enumerate(ordered, start=1):
-        if prev_score is None or score != prev_score:
-            prev_rank = index
-            prev_score = score
-        ranks[key] = prev_rank
-    return ranks
-
-
 def _cache_names(
     db: Session, keys: list[tuple[str, str]]
 ) -> dict[tuple[str, str], str]:
@@ -152,28 +132,31 @@ def build_player_leaderboard(
         if allowed_server_ids is not None and server_id not in allowed_server_ids:
             return _empty_page(page, page_size, server_id)
 
-    servers = db.query(Server).all()
-    server_by_id = {s.id: s for s in servers}
-    visible_server_ids: set[int] | None
-    if allowed_server_ids is None:
-        visible_server_ids = None
-    else:
-        visible_server_ids = set(allowed_server_ids)
-
+    # The latest sample (including failed probes) bounds which open
+    # sessions still count as online. Use the server/time index per server.
+    latest = (
+        select(func.max(PlayerCountSample.recorded_at))
+        .where(PlayerCountSample.server_id == Server.id)
+        .scalar_subquery()
+    )
+    servers = db.query(Server.id, Server.name, Server.server_type, latest.label("sample_at"))
     query = db.query(PlayerServerStats)
-    if visible_server_ids is not None:
-        query = query.filter(PlayerServerStats.server_id.in_(visible_server_ids))
+    if allowed_server_ids is not None:
+        servers = servers.filter(Server.id.in_(allowed_server_ids))
+        query = query.filter(PlayerServerStats.server_id.in_(allowed_server_ids))
+    server_by_id = {s.id: s for s in servers}
     # When filtering by server we still load all visible rows for that identity
     # so the per-server breakdown can show other servers they played on. Rank
     # and primary totals use the filter server only (see below).
-    rows = query.all()
+    rows = query.options(defer(PlayerServerStats.last_ip)).yield_per(1000)
 
     link_map = load_link_map(db)
     aggs: dict[str, _PlayerAgg] = {}
 
     for row in rows:
-        ident = _identity_key(row.steam_id)
-        if ident is None:
+        srv = server_by_id.get(row.server_id)
+        ident = parse_net_id(row.steam_id)
+        if ident is None or srv is None:
             continue
         platform, external_id = ident
         pkey = person_key(platform, external_id, link_map)
@@ -184,13 +167,10 @@ def build_player_leaderboard(
 
         last_seen = _aware(row.last_seen_at)
         first_seen = _aware(row.first_seen_at)
-        online = row.session_started_at is not None
+        online = session_is_current(row, srv.sample_at)
         total = int(row.total_seconds or 0)
         visits = int(row.visit_count or 0)
         name = (row.last_name or "").strip()
-        srv = server_by_id.get(row.server_id)
-        if srv is None:
-            continue
 
         # Merge multiple platform accounts on the same server into one slice.
         existing_idx = agg._server_index.get(row.server_id)
@@ -280,23 +260,14 @@ def build_player_leaderboard(
             agg.filter_seconds += total
             agg.filter_visits += visits
 
-    # Include linked accounts that have not been seen on any server yet.
-    for pkey, agg in aggs.items():
-        if not pkey.startswith("group:"):
-            continue
-        try:
-            gid = int(pkey.split(":", 1)[1])
-        except ValueError:
-            continue
-        for platform, external_id in list_group_members(db, gid):
-            if any(
-                li.platform == platform and li.external_id == external_id
-                for li in agg.linked
-            ):
-                continue
-            agg.linked.append(
-                _LinkedIdent(platform=platform, external_id=external_id)
-            )
+    # load_link_map already contains unseen accounts. Avoid another query
+    # for every linked player on every dashboard refresh.
+    for (platform, external_id), gid in link_map.items():
+        agg = aggs.get(f"group:{gid}")
+        if agg and not any(
+            li.platform == platform and li.external_id == external_id for li in agg.linked
+        ):
+            agg.linked.append(_LinkedIdent(platform=platform, external_id=external_id))
 
     # Person-level ranks on each server (after linking / merging slices).
     per_server_scores: dict[int, list[tuple[str, int]]] = {}
@@ -306,7 +277,7 @@ def build_player_leaderboard(
                 (pkey, slice_.total_seconds)
             )
     per_server_ranks = {
-        sid: _competition_ranks(scored) for sid, scored in per_server_scores.items()
+        sid: competition_ranks(scored) for sid, scored in per_server_scores.items()
     }
     per_server_counts = {sid: len(scored) for sid, scored in per_server_scores.items()}
     for pkey, agg in aggs.items():
@@ -328,7 +299,25 @@ def build_player_leaderboard(
 
     # Server filter: only identities that have time on that server.
     if server_id is not None:
-        players = [p for p in players if any(s.server_id == server_id for s in p.servers)]
+        players = [p for p in players if server_id in p._server_index]
+        # Choose the local name before searching and sorting, not after
+        # slicing a page. A different game may use a different character.
+        for p in players:
+            local = p.servers[p._server_index[server_id]]
+            if local.last_name and local.last_name != local.net_id:
+                p.display_name = local.last_name
+
+    # Searching narrows the displayed rows, never the ranking population.
+    # Ranking scores: overall sum, or filtered server only.
+    def _rk(p: _PlayerAgg) -> str:
+        return f"{p.platform}:{p.external_id}:{p.net_id}"
+
+    if server_id is not None:
+        rank_scores = [(_rk(p), p.filter_seconds) for p in players]
+    else:
+        rank_scores = [(_rk(p), p.total_seconds) for p in players]
+    ranks = competition_ranks(rank_scores)
+    ranked_players = len(players)
 
     # Search name / net id / platform external id (including linked accounts).
     if q_norm:
@@ -353,26 +342,12 @@ def build_player_leaderboard(
                 filtered.append(p)
         players = filtered
 
-    # Ranking scores: overall sum, or filtered server only.
-    def _rk(p: _PlayerAgg) -> str:
-        return f"{p.platform}:{p.external_id}:{p.net_id}"
-
-    if server_id is not None:
-        rank_scores = [(_rk(p), p.filter_seconds) for p in players]
-    else:
-        rank_scores = [(_rk(p), p.total_seconds) for p in players]
-    ranks = _competition_ranks(rank_scores)
-    ranked_players = len(players)
-
     def sort_value(p: _PlayerAgg) -> Any:
         if sort == "name":
             return (p.display_name or p.net_id or "").lower()
         if sort == "last_seen_at":
-            # None last → sort to the end for both orders via sentinel.
-            ts = p.last_seen_at
-            if ts is None:
-                return datetime.min.replace(tzinfo=timezone.utc)
-            return ts
+            missing = datetime.min if order == "desc" else datetime.max
+            return p.last_seen_at or missing.replace(tzinfo=timezone.utc)
         if sort == "visit_count":
             return p.filter_visits if server_id is not None else p.visit_count
         # total_seconds (default)
@@ -384,17 +359,6 @@ def build_player_leaderboard(
         key=lambda p: (sort_value(p), _rk(p)),
         reverse=reverse,
     )
-    # datetime.min for missing last_seen sorts to the start when reverse=True
-    # (desc = newest first) — we want missing at the end. Fix after sort.
-    if sort == "last_seen_at":
-        with_seen = [p for p in players if p.last_seen_at is not None]
-        without = [p for p in players if p.last_seen_at is None]
-        with_seen.sort(
-            key=lambda p: (p.last_seen_at, _rk(p)),
-            reverse=reverse,
-        )
-        players = with_seen + without
-
     total = len(players)
     start = (page - 1) * page_size
     page_rows = players[start : start + page_size]
@@ -405,11 +369,6 @@ def build_player_leaderboard(
         if server_id is not None:
             primary_seconds = p.filter_seconds
             primary_visits = p.filter_visits
-            # Prefer name from the filtered server row when present.
-            for s in p.servers:
-                if s.server_id == server_id and s.last_name:
-                    p.display_name = p.display_name or s.last_name
-                    break
         else:
             primary_seconds = p.total_seconds
             primary_visits = p.visit_count
@@ -453,7 +412,7 @@ def build_player_leaderboard(
                 "first_seen_at": p.first_seen_at.isoformat() if p.first_seen_at else None,
                 "last_seen_at": p.last_seen_at.isoformat() if p.last_seen_at else None,
                 "last_seen_pretty": (
-                    "Online" if p.online else format_last_seen(p.last_seen_at, now)
+                    "Online" if p.online else format_ago(p.last_seen_at, now)
                 ),
                 "online": p.online,
                 "online_server_ids": list(p.online_server_ids),
@@ -482,7 +441,7 @@ def build_player_leaderboard(
                         "last_seen_pretty": (
                             "Online"
                             if s.online
-                            else format_last_seen(s.last_seen_at, now)
+                            else format_ago(s.last_seen_at, now)
                         ),
                         "online": s.online,
                     }

@@ -6,8 +6,6 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
 from starlette.requests import Request
 
 from app.api import stats_share as routes
@@ -18,7 +16,6 @@ from app.api.stats_share import (
     build_public_roster,
 )
 from app.models import (
-    Base,
     PlayerCountSample,
     PlayerServerStats,
     Server,
@@ -29,21 +26,11 @@ from app.services.roster import (
     roster_from_json,
     roster_from_player_list,
 )
+from app.services.identity_links import link_identities
 
 STEAM_A = "76561198000000001"
 STEAM_B = "76561198000000002"
 T0 = datetime(2026, 8, 1, 12, 0, tzinfo=timezone.utc)
-
-
-@pytest.fixture
-def db():
-    engine = create_engine("sqlite://")
-    Base.metadata.create_all(engine)
-    session = sessionmaker(bind=engine)()
-    try:
-        yield session
-    finally:
-        session.close()
 
 
 def fake_request() -> Request:
@@ -426,6 +413,56 @@ def test_public_roster_drops_sessions_older_than_newest_sample(db):
     )
     db.commit()
     assert build_public_roster(db, server.id) == []
+    player = build_public_leaderboard(db, server.id).players[0]
+    assert player.online is False
+    assert player.last_seen_pretty != "Online"
+
+
+def test_roster_and_leaderboard_use_the_same_linked_playtime(db):
+    server = _server(db)
+    _presence(db, server_id=server.id, steam_id=STEAM_A, name="Ada", total=200, online=False)
+    _presence(db, server_id=server.id, steam_id=STEAM_B, name="Bob", total=250, online=False)
+    _presence(db, server_id=server.id, steam_id="gdk_12345", name="Ada", total=100)
+    link_identities(db, a=("steam", STEAM_A), b=("xbox", "12345"))
+    db.commit()
+    roster = build_public_roster(db, server.id)
+    board = build_public_leaderboard(db, server.id)
+    assert len(roster) == 1
+    assert roster[0].rank == board.players[0].rank == 1
+    assert roster[0].ranked_players == board.ranked_players == 2
+    assert roster[0].total_seconds == board.players[0].total_seconds == 300
+    assert roster[0].visit_count == board.players[0].visit_count == 6
+
+
+def test_dense_history_uses_bucket_midpoints_and_full_range_summaries(db):
+    server = _server(db)
+    start = datetime.now(timezone.utc) - timedelta(hours=20)
+    db.add_all(
+        PlayerCountSample(
+            server_id=server.id,
+            recorded_at=start + timedelta(minutes=i),
+            players=40 if i == 0 else 99 if i == 2 else 1,
+            max_players=50,
+            online=i != 2,
+            tick_rate={0: 10, 958: 30}.get(i),
+            roster_json='[{"name":"Player %d"}]' % i,
+        )
+        for i in range(960)
+    )
+    db.commit()
+    full = build_player_stats(db, server.id, "24h")
+    assert len(full.points) == 480
+    assert full.points[0].player_names == ["Player 1"]
+    assert full.points[-1].player_names == ["Player 959"]
+    assert full.points[0].t == start + timedelta(minutes=1)
+    assert full.peak_players == 40
+    assert full.avg_players == round((40 + 958) / 959, 2)
+    assert full.current_players == 1
+    assert full.current_tick_rate == 30
+    assert full.min_tick_rate == 10
+    assert full.avg_tick_rate == 20
+    counts = build_player_stats(db, server.id, "24h", include_names=False)
+    assert all(not point.player_names for point in counts.points)
 
 
 def test_public_payloads_redact_dune_fls_ids(db):

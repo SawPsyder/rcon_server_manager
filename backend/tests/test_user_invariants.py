@@ -10,6 +10,8 @@ from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from app.bootstrap import ensure_admin
+from app.config import get_settings
 from app.models import (
     ROLE_ADMIN,
     ROLE_USER,
@@ -50,6 +52,15 @@ def _user(db, email="op@example.org"):
     return user_service.create_user(
         db, email=email, role=ROLE_USER, password="correct-horse-battery"
     )
+
+
+def test_bootstrap_password_required_only_before_claim(db, monkeypatch):
+    monkeypatch.setattr(get_settings(), "admin_password", "change-me")
+    with pytest.raises(RuntimeError, match="ADMIN_PASSWORD"):
+        ensure_admin(db)
+    _admin(db)
+    db.commit()
+    ensure_admin(db)
 
 
 # --------------------------------------------------------------------------

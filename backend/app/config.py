@@ -1,6 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
-from urllib.parse import quote_plus
+from urllib.parse import quote
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -118,8 +118,8 @@ class Settings(BaseSettings):
             return url
 
         if self.postgres_host:
-            user = quote_plus(self.postgres_user)
-            password = quote_plus(self.postgres_password)
+            user = quote(self.postgres_user, safe="")
+            password = quote(self.postgres_password, safe="")
             return (
                 f"postgresql+psycopg://{user}:{password}"
                 f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"

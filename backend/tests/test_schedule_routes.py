@@ -19,7 +19,6 @@ from app.schemas import (
     ScheduleUpdate,
 )
 from app.services.server_options import save_options
-from app.services.schedule_time import next_occurrence
 
 
 @pytest.fixture

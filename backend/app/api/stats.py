@@ -6,7 +6,8 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy.orm import Session
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, defer
 
 from app.api.servers import get_server_or_404
 from app.database import get_db
@@ -111,7 +112,7 @@ def _point_from_row(r: PlayerCountSample, *, include_names: bool = True) -> Play
     )
     tick = getattr(r, "tick_rate", None)
     return PlayerStatPoint(
-        t=r.recorded_at,
+        t=r.recorded_at if r.recorded_at.tzinfo else r.recorded_at.replace(tzinfo=timezone.utc),
         players=float(r.players),
         max_players=float(r.max_players),
         online=bool(r.online),
@@ -120,30 +121,14 @@ def _point_from_row(r: PlayerCountSample, *, include_names: bool = True) -> Play
     )
 
 
-def _downsample(
-    rows: list[PlayerCountSample],
-    max_points: int = MAX_CHART_POINTS,
-    *,
-    include_names: bool = True,
-) -> list[PlayerStatPoint]:
-    if not rows:
-        return []
-    if len(rows) <= max_points:
-        return [_point_from_row(r, include_names=include_names) for r in rows]
-
-    # Pick a representative sample per bucket (mid) so roster matches the point
-    bucket_count = max_points
-    n = len(rows)
-    out: list[PlayerStatPoint] = []
-    for i in range(bucket_count):
-        start = int(i * n / bucket_count)
-        end = int((i + 1) * n / bucket_count)
-        chunk = rows[start:end]
-        if not chunk:
-            continue
-        mid = chunk[len(chunk) // 2]
-        out.append(_point_from_row(mid, include_names=include_names))
-    return out
+def _sample_positions(count: int) -> list[int]:
+    """One-based midpoint of each equal-sized bucket for SQL row_number()."""
+    positions = []
+    for i in range(MAX_CHART_POINTS):
+        start = i * count // MAX_CHART_POINTS
+        end = (i + 1) * count // MAX_CHART_POINTS
+        positions.append((start + end) // 2 + 1)
+    return positions
 
 
 def build_player_stats(
@@ -160,33 +145,36 @@ def build_player_stats(
     now = datetime.now(timezone.utc)
     from_time = now - RANGE_DELTAS[range_key]
 
-    rows = (
-        db.query(PlayerCountSample)
-        .filter(
-            PlayerCountSample.server_id == server_id,
-            PlayerCountSample.recorded_at >= from_time,
-            PlayerCountSample.recorded_at <= now,
-        )
-        .order_by(PlayerCountSample.recorded_at.asc())
-        .all()
+    sample = PlayerCountSample
+    history = db.query(sample).filter(
+        sample.server_id == server_id,
+        sample.recorded_at.between(from_time, now),
     )
+    newest = history.order_by(sample.recorded_at.desc(), sample.id.desc())
+    # Summaries include every sample, even peaks hidden by downsampling.
+    # Do not transfer a year's worth of roster JSON just to plot 480 points.
+    count, peak, avg, min_tick, avg_tick, current, tick = history.with_entities(
+        func.count(),
+        func.max(sample.players).filter(sample.online),
+        func.avg(sample.players).filter(sample.online),
+        func.min(sample.tick_rate),
+        func.avg(sample.tick_rate),
+        newest.with_entities(sample.players).limit(1).scalar_subquery(),
+        newest.with_entities(sample.tick_rate).filter(sample.tick_rate.isnot(None)).limit(1).scalar_subquery(),
+    ).one()
 
-    points = _downsample(rows, include_names=include_names)
-    online_rows = [r for r in rows if r.online]
-    peak = max((r.players for r in online_rows), default=None)
-    avg = (
-        round(sum(r.players for r in online_rows) / len(online_rows), 2)
-        if online_rows
-        else None
-    )
-    current = rows[-1].players if rows else None
-
-    # Summarise from every row in range, not the downsampled points, so a dip
-    # that got averaged out of the line still shows up in the numbers.
-    ticks = [
-        float(r.tick_rate)
-        for r in rows
-        if getattr(r, "tick_rate", None) is not None
+    order = (sample.recorded_at, sample.id)
+    if count > MAX_CHART_POINTS:
+        numbered = history.with_entities(
+            sample.id, func.row_number().over(order_by=order).label("position")
+        ).subquery()
+        ids = select(numbered.c.id).where(numbered.c.position.in_(_sample_positions(count)))
+        history = db.query(sample).filter(sample.id.in_(ids))
+    if not include_names:
+        history = history.options(defer(sample.roster_json))
+    points = [
+        _point_from_row(row, include_names=include_names)
+        for row in history.order_by(*order)
     ]
 
     return PlayerStatsOut(
@@ -197,10 +185,10 @@ def build_player_stats(
         points=points,
         current_players=current,
         peak_players=peak,
-        avg_players=avg,
-        current_tick_rate=round(ticks[-1], 1) if ticks else None,
-        min_tick_rate=round(min(ticks), 1) if ticks else None,
-        avg_tick_rate=round(sum(ticks) / len(ticks), 1) if ticks else None,
+        avg_players=round(float(avg), 2) if avg is not None else None,
+        current_tick_rate=round(tick, 1) if tick is not None else None,
+        min_tick_rate=round(min_tick, 1) if min_tick is not None else None,
+        avg_tick_rate=round(avg_tick, 1) if avg_tick is not None else None,
     )
 
 
@@ -314,19 +302,17 @@ def build_map_stats(
     now = datetime.now(timezone.utc)
     from_time = now - RANGE_DELTAS[range_key]
 
+    sample = PlayerCountSample
     rows = (
-        db.query(PlayerCountSample)
-        .filter(
-            PlayerCountSample.server_id == server.id,
-            PlayerCountSample.recorded_at >= from_time,
-            PlayerCountSample.recorded_at <= now,
-        )
-        .order_by(PlayerCountSample.recorded_at.asc())
-        .all()
+        db.query(sample.recorded_at, sample.map_name, sample.gamemode, sample.players, sample.online)
+        .filter(sample.server_id == server.id, sample.recorded_at.between(from_time, now))
+        .order_by(sample.recorded_at, sample.id)
+        .yield_per(1000)
     )
 
     result = aggregate_map_stats(
         rows,
+        ordered=True,
         server_id=server.id,
         range_key=range_key,
         from_time=from_time,

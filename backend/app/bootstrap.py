@@ -38,13 +38,15 @@ def ensure_admin(db: Session) -> None:
     """
     settings = get_settings()
 
+    if admin_exists(db):
+        return
+    if settings.admin_password.strip() in {"", "change-me"}:
+        raise RuntimeError("Set ADMIN_PASSWORD before claiming the first administrator.")
+
     row = db.query(AdminAuth).first()
     if row is None:
         db.add(AdminAuth(password_hash=hash_password(settings.admin_password)))
         db.commit()
-        return
-
-    if admin_exists(db):
         return
 
     if not verify_password(settings.admin_password, row.password_hash):

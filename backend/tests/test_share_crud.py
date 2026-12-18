@@ -8,23 +8,10 @@ from __future__ import annotations
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
 
 from app.api import chart_share, map_share, shares, stats_share
 from app.api.stats_share import StatsShareIn
-from app.models import Base, Server
-
-
-@pytest.fixture
-def db():
-    engine = create_engine("sqlite://")
-    Base.metadata.create_all(engine)
-    session = sessionmaker(bind=engine)()
-    try:
-        yield session
-    finally:
-        session.close()
+from app.models import Server
 
 
 def _server(db, *, name="Alpha", server_type="sandstorm") -> Server:
@@ -138,6 +125,45 @@ def test_palworld_stats_share_cannot_enable_map_ranking(db):
     assert listed.stats is not None
     assert listed.stats.include_map_ranking is False
     assert listed.map_ranking_available is False
+
+
+def test_stale_map_toggle_cannot_recreate_or_change_a_replaced_share(db):
+    server = _server(db)
+    save = stats_share.create_or_update_stats_share
+    on = StatsShareIn(include_map_ranking=True)
+    original = save(server.id, on, db=db, expected="none")
+    off = save(server.id, StatsShareIn(include_map_ranking=False), db=db, expected=original.token)
+    assert off.token == original.token and not off.include_map_ranking
+    stats_share.revoke_stats_share(server.id, db=db, expected=original.token)
+    with pytest.raises(HTTPException) as exc:
+        save(server.id, on, db=db, expected=original.token)
+    assert exc.value.status_code == 409
+    assert shares.list_server_shares(server.id, db=db).stats is None
+
+    replacement = save(server.id, StatsShareIn(), db=db, expected="none")
+    for stale in (original.token, "none"):
+        with pytest.raises(HTTPException) as exc:
+            save(server.id, on, db=db, expected=stale)
+        assert exc.value.status_code == 409
+    assert stats_share.get_stats_share(server.id, db=db) == replacement
+
+
+@pytest.mark.parametrize("kind", ["chart", "stats", "map"])
+def test_revoke_only_affects_the_link_the_operator_saw(db, kind):
+    server = _server(db, server_type="palworld")
+    create, revoke = {
+        "chart": (chart_share.create_or_get_chart_share, chart_share.revoke_chart_share),
+        "stats": (stats_share.create_or_update_stats_share, stats_share.revoke_stats_share),
+        "map": (map_share.create_or_get_map_share, map_share.revoke_map_share),
+    }[kind]
+    kwargs = {"payload": StatsShareIn()} if kind == "stats" else {}
+    first = create(server.id, db=db, expected="none", **kwargs)
+    revoke(server.id, db=db, expected=first.token)
+    new = create(server.id, db=db, expected="none", **kwargs)
+    with pytest.raises(HTTPException) as exc:
+        revoke(server.id, db=db, expected=first.token)
+    assert exc.value.status_code == 409
+    assert getattr(shares.list_server_shares(server.id, db=db), kind).token == new.token
 
 
 def test_map_share_palworld_only(db):

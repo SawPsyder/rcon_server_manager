@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import secrets
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -10,10 +9,11 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.api.servers import get_server_or_404
+from app.api.share_write import ExpectedShare, revoke_share, save_share
 from app.api.stats import PublicPlayerStatsOut, build_player_stats, to_public_stats
 from app.database import get_db
 from app.deps import client_ip
-from app.models import ChartShare, Server, utcnow
+from app.models import ChartShare, Server
 from app.services import rate_limit
 
 admin_router = APIRouter(prefix="/api/servers", tags=["chart-share"])
@@ -79,37 +79,23 @@ def get_chart_share(
 def create_or_get_chart_share(
     server_id: int,
     db: Session = Depends(get_db),
+    expected: ExpectedShare = None,
 ) -> ChartShareOut:
     get_server_or_404(db, server_id)
-    row = db.query(ChartShare).filter(ChartShare.server_id == server_id).first()
-    if row:
-        return _share_out(row)
-
-    # Cryptic unguessable token (url-safe, ~43 chars)
-    for _ in range(5):
-        token = secrets.token_urlsafe(32)
-        if not db.query(ChartShare.id).filter(ChartShare.token == token).first():
-            break
-    else:
-        raise HTTPException(status_code=500, detail="Could not allocate share token")
-
-    row = ChartShare(token=token, server_id=server_id, created_at=utcnow())
-    db.add(row)
+    row = save_share(db, ChartShare, server_id, expected)
+    result = _share_out(row)
     db.commit()
-    db.refresh(row)
-    return _share_out(row)
+    return result
 
 
 @admin_router.delete("/{server_id}/chart-share", status_code=204)
 def revoke_chart_share(
     server_id: int,
     db: Session = Depends(get_db),
+    expected: ExpectedShare = None,
 ) -> Response:
     get_server_or_404(db, server_id)
-    row = db.query(ChartShare).filter(ChartShare.server_id == server_id).first()
-    if row:
-        db.delete(row)
-        db.commit()
+    revoke_share(db, ChartShare, server_id, expected)
     return Response(status_code=204)
 
 

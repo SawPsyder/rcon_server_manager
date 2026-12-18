@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Iterable, Sequence
+from itertools import chain, pairwise
+from typing import Iterable
 
 from app.models import PlayerCountSample
 
@@ -67,8 +68,9 @@ def _sample_key(sample: PlayerCountSample, *, combine_gamemodes: bool) -> tuple[
 
 
 def aggregate_map_stats(
-    samples: Sequence[PlayerCountSample],
+    samples: Iterable[PlayerCountSample],
     *,
+    ordered: bool = False,
     server_id: int,
     range_key: str,
     from_time: datetime,
@@ -95,9 +97,11 @@ def aggregate_map_stats(
     peak: dict[tuple[str, str], int] = {}
     data_since: datetime | None = None
 
-    ordered = sorted(samples, key=lambda s: s.recorded_at)
-    n = len(ordered)
-    for i, sample in enumerate(ordered):
+    # The API streams rows in timestamp order. Look ahead by a single
+    # sample, including untagged and offline rows as interval boundaries.
+    if not ordered:
+        samples = sorted(samples, key=lambda s: s.recorded_at)
+    for sample, following in pairwise(chain(samples, (None,))):
         map_key = _sample_key(sample, combine_gamemodes=combine_gamemodes)
         if map_key is None:
             continue
@@ -108,8 +112,8 @@ def aggregate_map_stats(
         if not sample.online or players <= 0:
             continue
 
-        if i + 1 < n:
-            delta = (ordered[i + 1].recorded_at - sample.recorded_at).total_seconds()
+        if following is not None:
+            delta = (following.recorded_at - sample.recorded_at).total_seconds()
         else:
             # Last sample: assume one capped interval so it still counts.
             delta = max_delta_seconds

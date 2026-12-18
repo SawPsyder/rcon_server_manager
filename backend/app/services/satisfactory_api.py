@@ -40,7 +40,7 @@ import httpx
 from app.services.errors import CommandError
 from app.services.tls_pins import (
     CertFetchError,
-    format_fingerprint,
+    format_fingerprint as format_fingerprint,
     normalize_fingerprint,
     pin_mismatch_message,
 )

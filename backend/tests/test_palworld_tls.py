@@ -40,6 +40,14 @@ EXPECTED_AUTH = "Basic " + base64.b64encode(f"admin:{ADMIN_PASSWORD}".encode()).
 class _Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
+    def handle(self):
+        # A fingerprint probe closes immediately after the TLS handshake,
+        # before the HTTP server can read a request.
+        try:
+            super().handle()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
     def log_message(self, *_args):  # keep pytest output clean
         return
 
