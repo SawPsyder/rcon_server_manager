@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
   api,
@@ -77,7 +77,9 @@ export default function PlayersPage() {
     }
   }, []);
 
+  const loadGen = useRef(0);
   const load = useCallback(async () => {
+    const gen = ++loadGen.current;
     setLoading(true);
     try {
       const serverId = serverIdParam ? parseInt(serverIdParam, 10) : null;
@@ -89,6 +91,7 @@ export default function PlayersPage() {
         page: pageParam,
         pageSize: PAGE_SIZE,
       });
+      if (gen !== loadGen.current) return;
       setData(result);
       setError("");
 
@@ -98,18 +101,20 @@ export default function PlayersPage() {
       if (identities.length) {
         try {
           const flags = await api.identityFlags(identities);
+          if (gen !== loadGen.current) return;
           setIdentityFlags(flags.flags || {});
         } catch {
-          setIdentityFlags({});
+          if (gen === loadGen.current) setIdentityFlags({});
         }
       } else {
         setIdentityFlags({});
       }
     } catch (e) {
+      if (gen !== loadGen.current) return;
       setError(e instanceof Error ? e.message : String(e));
       setData(null);
     } finally {
-      setLoading(false);
+      if (gen === loadGen.current) setLoading(false);
     }
   }, [qParam, serverIdParam, sortParam, orderParam, pageParam]);
 
@@ -123,7 +128,7 @@ export default function PlayersPage() {
 
   // Debounce search typing into the URL (and thus the load effect).
   useEffect(() => {
-    if (qDraft === qParam) return;
+    if (qDraft.trim() === qParam) return;
     const t = window.setTimeout(() => {
       setParam("q", qDraft.trim() || null);
     }, 300);
@@ -147,7 +152,7 @@ export default function PlayersPage() {
   // Keep the page input in sync when navigation or filters change the page.
   useEffect(() => {
     if (data) setPageDraft(String(data.page));
-  }, [data?.page, data?.total, totalPages]);
+  }, [data]);
 
   const goToPage = (raw: string) => {
     const n = parseInt(raw.trim(), 10);

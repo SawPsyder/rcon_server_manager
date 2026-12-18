@@ -1,25 +1,33 @@
 {
   "name": "rcon-server-manager-ui",
   "private": true,
-  "version": "0.1.0",
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
   "type": "module",
   "scripts": {
-    "dev": "vite --host 127.0.0.1 --port 5173",
-    "build": "vite build && node -e \"const fs=require('fs');const p=require('path');const src='dist';const dst=p.join('..','backend','app','static');fs.rmSync(dst,{recursive:true,force:true});fs.cpSync(src,dst,{recursive:true});console.log('copied dist -> backend/app/static')\"",
+    "dev": "vite --host 127.0.0.1",
+    "typecheck": "tsc --noEmit",
+    "test:e2e": "playwright test",
+    "build:ui": "vite build",
+    "build": "npm run build:ui && node -e \"const fs=require('fs');const p=require('path');const src='dist';const dst=p.join('..','backend','app','static');fs.rmSync(dst,{recursive:true,force:true});fs.cpSync(src,dst,{recursive:true});console.log('copied dist -> backend/app/static')\"",
     "preview": "vite preview"
   },
   "dependencies": {
     "qrcode.react": "^4.2.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-router-dom": "^6.28.0",
-    "recharts": "^2.15.0"
+    "react-is": "^18.3.1",
+    "react-router-dom": "^7.18.8",
+    "recharts": "^3.11.3"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^22.20.8",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
-    "@vitejs/plugin-react": "^4.3.4",
+    "@vitejs/plugin-react": "^6.3.1",
     "typescript": "^5.6.3",
-    "vite": "^5.4.11"
+    "vite": "^8.4.4"
   }
 }

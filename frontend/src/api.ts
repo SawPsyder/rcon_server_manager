@@ -945,7 +945,7 @@ export function setUnauthorizedHandler(fn: (() => void) | null) {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const { headers: initHeaders, ...rest } = init || {};
   const res = await fetch(path, {
-    credentials: "include",
+    credentials: path.startsWith("/api/public/") ? "omit" : "same-origin",
     ...rest,
     headers: {
       "Content-Type": "application/json",
@@ -953,20 +953,30 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     },
   });
   if (!res.ok) {
-    let detail = res.statusText;
+    let detail = res.statusText || `Request failed (HTTP ${res.status})`;
     try {
       const body = await res.json();
-      detail = body.detail || JSON.stringify(body);
+      if (typeof body.detail === "string" && body.detail) {
+        detail = body.detail;
+      } else if (Array.isArray(body.detail)) {
+        // FastAPI validation errors may include raw form values on older
+        // servers. Only render the field label and the actual explanation.
+        const messages = body.detail.map((issue: { loc?: unknown[]; msg?: string }) => {
+          if (typeof issue?.msg !== "string") return "";
+          const field = Array.isArray(issue.loc) ? issue.loc[issue.loc.length - 1] : null;
+          if (typeof field !== "string" || field === "body") return issue.msg;
+          const label = field.replace(/_/g, " ").replace(/^./, c => c.toUpperCase());
+          return `${label} — ${issue.msg}`;
+        });
+        detail = messages.filter(Boolean).join(" · ") || detail;
+      }
     } catch {
       /* ignore */
     }
     // Not for /api/auth/* - a wrong password there is a 401 too, and firing
     // the session-expired handler would bounce the user mid-login.
     if (res.status === 401 && !path.startsWith("/api/auth/")) onUnauthorized?.();
-    throw new ApiError(
-      res.status,
-      typeof detail === "string" ? detail : JSON.stringify(detail),
-    );
+    throw new ApiError(res.status, detail);
   }
   if (res.status === 204) {
     return undefined as T;
@@ -1254,6 +1264,7 @@ export const api = {
     return request<PlayerLeaderboard>(`/api/players${qs ? `?${qs}` : ""}`);
   },
   listServers: () => request<Server[]>("/api/servers"),
+  getServer: (id: number) => request<Server>(`/api/servers/${id}`),
   createServer: (data: {
     name: string;
     host: string;
@@ -1308,10 +1319,14 @@ export const api = {
   listServerShares: (id: number) =>
     request<ServerShares>(`/api/servers/${id}/shares`),
   createChartShare: (id: number) =>
-    request<ChartShare>(`/api/servers/${id}/chart-share`, { method: "POST" }),
+    request<ChartShare>(`/api/servers/${id}/chart-share`, {
+      method: "POST", headers: { "X-Expected-Share": "none" },
+    }),
   getChartShare: (id: number) => request<ChartShare>(`/api/servers/${id}/chart-share`),
-  deleteChartShare: (id: number) =>
-    request<void>(`/api/servers/${id}/chart-share`, { method: "DELETE" }),
+  deleteChartShare: (id: number, token: string) =>
+    request<void>(`/api/servers/${id}/chart-share`, {
+      method: "DELETE", headers: { "X-Expected-Share": token },
+    }),
   publicChartMeta: (token: string) =>
     request<PublicChartMeta>(`/api/public/charts/${encodeURIComponent(token)}/meta`),
   publicChartStats: (token: string, range: StatsRange = "24h") =>
@@ -1319,19 +1334,17 @@ export const api = {
       `/api/public/charts/${encodeURIComponent(token)}/stats?range=${range}`
     ),
 
-  /** Omit `includeMapRanking` to create-or-fetch without touching the flag. */
-  createStatsShare: (id: number, includeMapRanking?: boolean) =>
+  saveStatsShare: (id: number, token: string | null, includeMapRanking: boolean) =>
     request<StatsShare>(`/api/servers/${id}/stats-share`, {
       method: "POST",
-      body: JSON.stringify(
-        includeMapRanking === undefined
-          ? {}
-          : { include_map_ranking: includeMapRanking }
-      ),
+      headers: { "X-Expected-Share": token ?? "none" },
+      body: JSON.stringify({ include_map_ranking: includeMapRanking }),
     }),
   getStatsShare: (id: number) => request<StatsShare>(`/api/servers/${id}/stats-share`),
-  deleteStatsShare: (id: number) =>
-    request<void>(`/api/servers/${id}/stats-share`, { method: "DELETE" }),
+  deleteStatsShare: (id: number, token: string) =>
+    request<void>(`/api/servers/${id}/stats-share`, {
+      method: "DELETE", headers: { "X-Expected-Share": token },
+    }),
   publicStatsMeta: (token: string) =>
     request<PublicStatsMeta>(`/api/public/stats/${encodeURIComponent(token)}/meta`),
   publicStatsChart: (token: string, range: StatsRange = "24h") =>
@@ -1360,10 +1373,14 @@ export const api = {
   },
 
   createMapShare: (id: number) =>
-    request<MapShare>(`/api/servers/${id}/map-share`, { method: "POST" }),
+    request<MapShare>(`/api/servers/${id}/map-share`, {
+      method: "POST", headers: { "X-Expected-Share": "none" },
+    }),
   getMapShare: (id: number) => request<MapShare>(`/api/servers/${id}/map-share`),
-  deleteMapShare: (id: number) =>
-    request<void>(`/api/servers/${id}/map-share`, { method: "DELETE" }),
+  deleteMapShare: (id: number, token: string) =>
+    request<void>(`/api/servers/${id}/map-share`, {
+      method: "DELETE", headers: { "X-Expected-Share": token },
+    }),
   publicMapMeta: (token: string) =>
     request<PublicMapMeta>(`/api/public/maps/${encodeURIComponent(token)}/meta`),
   publicMapWorld: (token: string) =>

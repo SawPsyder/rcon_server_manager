@@ -1,90 +1,39 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { useParams } from "react-router-dom";
-import { api, ApiError, PalworldWorld } from "../api";
+import { api } from "../api";
+import { useMapSnapshot } from "../lib/useMapSnapshot";
 import PalworldWorldMap, { MapSelection } from "../components/PalworldWorldMap";
+import { usePublicShare } from "../lib/usePublicShare";
 
-/** Public share polls a bit slower than admin follow mode. */
-const SHARE_REFRESH_MS = 3_000;
+// The API caches a world snapshot for five seconds across all viewers.
+const SHARE_REFRESH_MS = 5_000;
 
 export default function SharedMapPage() {
   const { token } = useParams<{ token: string }>();
-  const [serverName, setServerName] = useState("");
-  const [world, setWorld] = useState<PalworldWorld | null>(null);
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
+  const { meta, error, missing, retry, revoke } = usePublicShare(
+    token, api.publicMapMeta, "Live map"
+  );
   const [selected, setSelected] = useState<MapSelection>(null);
-  const worldRef = useRef<PalworldWorld | null>(null);
-  worldRef.current = world;
+  const { world, error: worldError, retry: retryWorld } = useMapSnapshot(
+    meta ? token : undefined, api.publicMapWorld, SHARE_REFRESH_MS, revoke,
+  );
+  const tryAgain = meta ? retryWorld : retry;
 
-  const loadWorld = useCallback(async () => {
-    if (!token) return;
-    try {
-      const data = await api.publicMapWorld(token);
-      setWorld(data);
-      setError("");
-    } catch (e) {
-      const status = e instanceof ApiError ? e.status : 0;
-      const message = e instanceof Error ? e.message : String(e);
-      if (status === 404 || status === 403) {
-        // Share was revoked or never valid — do not keep serving a stale overlay.
-        setWorld(null);
-        setError("This map link is invalid, revoked, or the server is offline.");
-        return;
-      }
-      // Keep the last snapshot up so a single timeout does not blank an overlay.
-      if (!worldRef.current) {
-        setError(message);
-      }
-    }
-  }, [token]);
-
-  useEffect(() => {
-    if (!token) {
-      setError("Invalid link");
-      setLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setLoading(true);
-    Promise.all([api.publicMapMeta(token), api.publicMapWorld(token)])
-      .then(([meta, data]) => {
-        if (cancelled) return;
-        setServerName(meta.server_name || "Server");
-        setWorld(data);
-        document.title = `${meta.server_name || "Server"} · Live map`;
-        setError("");
-      })
-      .catch((e) => {
-        if (cancelled) return;
-        setError(e instanceof Error ? e.message : String(e));
-        document.title = "Map not found";
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [token]);
-
-  const canPoll = Boolean(world?.enabled);
-  useEffect(() => {
-    if (!token || loading || !canPoll) return;
-    const id = window.setInterval(() => {
-      void loadWorld();
-    }, SHARE_REFRESH_MS);
-    return () => window.clearInterval(id);
-  }, [token, loading, canPoll, loadWorld]);
-
-  if (!token) {
+  if (missing || (!world && (error || worldError))) {
     return (
       <div className="shared-map-page">
-        <div className="card">Invalid link</div>
+        <div className="card" style={{ maxWidth: 420, margin: "2rem auto" }}>
+          <h1 className="shared-chart-title">Unavailable</h1>
+          <p className="muted">
+            {missing ? "This map link is invalid or has been revoked." : error || worldError}
+          </p>
+          {!missing && <button className="btn small ghost" onClick={tryAgain}>Try again</button>}
+        </div>
       </div>
     );
   }
 
-  if (loading) {
+  if (!world || !meta) {
     return (
       <div className="shared-map-page shared-map-center">
         <div className="spinner" />
@@ -93,19 +42,7 @@ export default function SharedMapPage() {
     );
   }
 
-  if (!world) {
-    return (
-      <div className="shared-map-page">
-        <div className="card" style={{ maxWidth: 420, margin: "2rem auto" }}>
-          <h1 className="shared-chart-title">Unavailable</h1>
-          <p className="muted" style={{ margin: 0 }}>
-            {error || "This map link is invalid, revoked, or the server is offline."}
-          </p>
-        </div>
-      </div>
-    );
-  }
-
+  const serverName = meta.server_name || "Server";
   if (!world.enabled) {
     return (
       <div className="shared-map-page">
@@ -114,6 +51,7 @@ export default function SharedMapPage() {
           <p className="muted">
             Live world data is not available (game-data API disabled on the server).
           </p>
+          <button className="btn small ghost" onClick={tryAgain}>Try again</button>
         </div>
       </div>
     );
@@ -126,6 +64,7 @@ export default function SharedMapPage() {
           <h1 className="shared-map-title">{serverName}</h1>
           <p className="muted shared-map-sub">Live Palworld map</p>
         </div>
+        {worldError && <span role="status">Showing the last snapshot. Reconnecting…</span>}
         {world.snapshot_time && (
           <span className="muted" style={{ fontSize: "0.85rem" }}>
             Snapshot {world.snapshot_time}

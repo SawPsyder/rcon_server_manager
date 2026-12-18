@@ -5,13 +5,13 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-rcon}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-rcon}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-rcon_manager}
     volumes:
       - rcon_manager_pgdata:/var/lib/postgresql/data
     ports:
       # Optional host access for tools / local uvicorn against Docker Postgres
-      - "${POSTGRES_PUBLISH_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PUBLISH_PORT:-5432}:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s
@@ -30,8 +30,8 @@ services:
     ports:
       - "8080:8080"
     environment:
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-change-me}
-      SECRET_KEY: ${SECRET_KEY:-dev-secret-change-me}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
       DATA_DIR: /data
       SESSION_HTTPS_ONLY: ${SESSION_HTTPS_ONLY:-false}
@@ -41,7 +41,7 @@ services:
       POSTGRES_HOST: db
       POSTGRES_PORT: "5432"
       POSTGRES_USER: ${POSTGRES_USER:-rcon}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-rcon}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-rcon_manager}
       DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
       DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}

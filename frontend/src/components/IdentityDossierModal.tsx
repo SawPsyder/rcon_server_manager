@@ -113,10 +113,8 @@ function ProfileSection({
   const actions = profile.actions || [];
   const historyTotalPages = Math.max(1, Math.ceil(actions.length / HISTORY_PAGE_SIZE));
   const historyPageSafe = Math.min(historyPage, historyTotalPages);
-  const pageActions = useMemo(() => {
-    const start = (historyPageSafe - 1) * HISTORY_PAGE_SIZE;
-    return actions.slice(start, start + HISTORY_PAGE_SIZE);
-  }, [actions, historyPageSafe]);
+  const historyStart = (historyPageSafe - 1) * HISTORY_PAGE_SIZE;
+  const pageActions = actions.slice(historyStart, historyStart + HISTORY_PAGE_SIZE);
 
   const othersNotes = useMemo(() => {
     return (profile.notes || [])

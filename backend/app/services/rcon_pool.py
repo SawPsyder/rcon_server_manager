@@ -19,7 +19,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from app.services.rcon import RconAuthError, RconError, RconTimeoutError, SourceRcon
+from app.services.rcon import RconError, RconTimeoutError, SourceRcon
 
 logger = logging.getLogger(__name__)
 
@@ -100,7 +100,7 @@ class RconConnectionPool:
                 )
 
             try:
-                client = self._open_client(session, host, port, password, timeout)
+                self._open_client(session, host, port, password, timeout)
             except (RconError, OSError, TimeoutError) as exc:
                 session.last_error = str(exc)
                 session.connect_blocked_until = time.time() + self.connect_cooldown_seconds

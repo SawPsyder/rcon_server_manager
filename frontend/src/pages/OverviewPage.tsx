@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api, AppSettings, Server, ServerTypeInfo } from "../api";
+import { useAuth } from "../auth";
 import PlayerStatsChart from "../components/PlayerStatsChart";
 
 const OVERVIEW_SEARCH_KEY = "rsm_overview_search";
 
 export default function OverviewPage() {
   const navigate = useNavigate();
+  const { isAdmin } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const [servers, setServers] = useState<Server[]>([]);
   const [serverTypes, setServerTypes] = useState<ServerTypeInfo[]>([]);
@@ -24,6 +26,7 @@ export default function OverviewPage() {
   }, [serverTypes]);
 
   const load = useCallback(async () => {
+    setLoading(true);
     try {
       const [sv, ty, st] = await Promise.all([
         api.listServers(),
@@ -49,15 +52,23 @@ export default function OverviewPage() {
   useEffect(() => {
     if (!settings) return;
     const ms = Math.max(5, settings.poll_interval_seconds) * 1000;
-    const t = window.setInterval(() => {
-      api
-        .listServers()
-        .then(setServers)
-        .catch(() => {
-          /* ignore background poll errors */
-        });
-    }, ms);
-    return () => window.clearInterval(t);
+    let active = true;
+    const refresh = async () => {
+      try {
+        const next = await api.listServers();
+        if (!active) return;
+        setServers(next);
+        setError("");
+      } catch (e) {
+        if (active) setError(e instanceof Error ? e.message : String(e));
+      }
+      if (active) timer = window.setTimeout(refresh, ms);
+    };
+    let timer = window.setTimeout(refresh, ms);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
   }, [settings]);
 
   // Persist current filters for detail-page back link fallback
@@ -100,6 +111,25 @@ export default function OverviewPage() {
       <div className="center-screen" style={{ minHeight: "40vh" }}>
         <div className="spinner" />
         <p className="muted">Loading servers…</p>
+      </div>
+    );
+  }
+
+  if (!servers.length && error) {
+    return (
+      <div className="card" role="alert">
+        <h2>Couldn’t load servers</h2>
+        <p className="muted">{error}</p>
+        <button type="button" className="btn" onClick={load}>Try again</button>
+      </div>
+    );
+  }
+
+  if (!servers.length && !isAdmin) {
+    return (
+      <div className="card">
+        <h2>No servers assigned</h2>
+        <p className="muted">Ask an administrator for access to a server.</p>
       </div>
     );
   }
@@ -147,7 +177,7 @@ export default function OverviewPage() {
         </div>
       </div>
 
-      {error && <div className="alert error">{error}</div>}
+      {error && <div className="alert error" role="alert">Couldn’t refresh server status. {error}</div>}
 
       {filtered.length === 0 ? (
         <div className="card">
@@ -165,6 +195,7 @@ export default function OverviewPage() {
               tabIndex={0}
               onClick={() => openServer(s.id)}
               onKeyDown={(e) => {
+                if (e.target !== e.currentTarget) return;
                 if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
                   openServer(s.id);

@@ -16,12 +16,15 @@ backend/data/
 *.sqlite
 *.sqlite3
 .encryption_key
+.dev_session_key
 **/.encryption_key
 
 # Node
 node_modules/
 frontend/dist/
 frontend/.vite/
+frontend/test-results/
+frontend/playwright-report/
 
 # Built SPA copied into backend (Docker multi-stage builds this)
 backend/app/static/

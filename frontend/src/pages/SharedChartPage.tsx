@@ -1,6 +1,7 @@
-import { CSSProperties, ReactNode, useEffect, useMemo, useState } from "react";
+import { CSSProperties, ReactNode, useMemo } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { api } from "../api";
+import { flagEnabled, usePlainEmbed, usePublicShare } from "../lib/usePublicShare";
 import PlayerStatsChart from "../components/PlayerStatsChart";
 
 const SHARE_REFRESH_MS = 5 * 60_000;
@@ -17,15 +18,6 @@ const DEFAULT_CHART_HEIGHT = 280;
  * Example:
  *   /share/c/<token>?notitle=1&nobg=1&width=640&height=280
  */
-
-function flagEnabled(params: URLSearchParams, name: string): boolean {
-  if (!params.has(name)) return false;
-  const raw = params.get(name);
-  if (raw == null || raw.trim() === "") return true; // bare ?notitle
-  const v = raw.trim().toLowerCase();
-  if (v === "0" || v === "false" || v === "no" || v === "off") return false;
-  return v === "1" || v === "true" || v === "yes" || v === "on";
-}
 
 /** CSS size: bare number → px; otherwise allow common CSS length units. */
 function parseCssSize(raw: string | null): string | undefined {
@@ -51,9 +43,9 @@ function parseHeightPx(raw: string | null, fallback: number): number {
 export default function SharedChartPage() {
   const { token } = useParams<{ token: string }>();
   const [searchParams] = useSearchParams();
-  const [serverName, setServerName] = useState("");
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
+  const { meta, error, missing, retry, revoke } = usePublicShare(
+    token, api.publicChartMeta, "Player chart"
+  );
 
   const options = useMemo(() => {
     const titleParam = searchParams.get("title");
@@ -81,49 +73,7 @@ export default function SharedChartPage() {
     };
   }, [searchParams]);
 
-  useEffect(() => {
-    if (!options.plain) return;
-    const root = document.documentElement;
-    const body = document.body;
-    root.classList.add("shared-embed-plain");
-    body.classList.add("shared-embed-plain");
-    return () => {
-      root.classList.remove("shared-embed-plain");
-      body.classList.remove("shared-embed-plain");
-    };
-  }, [options.plain]);
-
-  useEffect(() => {
-    if (!token) {
-      setError("Invalid link");
-      setLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setLoading(true);
-    setError("");
-    api
-      .publicChartMeta(token)
-      .then((meta) => {
-        if (!cancelled) {
-          setServerName(meta.server_name || "Server");
-          document.title = `${meta.server_name || "Server"} · Player chart`;
-        }
-      })
-      .catch((e) => {
-        if (!cancelled) {
-          setError(e instanceof Error ? e.message : String(e));
-          setServerName("");
-          document.title = "Chart not found";
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [token]);
+  usePlainEmbed(options.plain);
 
   const pageClass = [
     "shared-chart-page",
@@ -152,7 +102,7 @@ export default function SharedChartPage() {
     return shell(<div className="card">Invalid link</div>);
   }
 
-  if (loading) {
+  if (!meta && !error && !missing) {
     return shell(
       <div className="center-screen" style={{ minHeight: options.plain ? "100%" : "40vh" }}>
         <div className="spinner" />
@@ -160,13 +110,16 @@ export default function SharedChartPage() {
     );
   }
 
-  if (error) {
+  if (!meta) {
     return shell(
       <div className={options.plain ? undefined : "card"}>
         {!options.hideTitle ? <h1 className="shared-chart-title">Unavailable</h1> : null}
         <p className="muted" style={{ margin: 0 }}>
-          This chart link is invalid or has been revoked.
+          {missing
+            ? "This chart link is invalid or has been revoked."
+            : `This chart could not be loaded right now (${error}).`}
         </p>
+        {!missing && <button className="btn small ghost" onClick={retry}>Try again</button>}
       </div>
     );
   }
@@ -175,11 +128,12 @@ export default function SharedChartPage() {
     <>
       {!options.hideTitle ? (
         <header className="shared-chart-header">
-          <h1 className="shared-chart-title">{serverName}</h1>
+          <h1 className="shared-chart-title">{meta.server_name || "Server"}</h1>
         </header>
       ) : null}
       <PlayerStatsChart
         shareToken={token}
+        onRevoked={revoke}
         refreshMs={SHARE_REFRESH_MS}
         plain={options.plain}
         height={options.heightSet ? options.height : undefined}

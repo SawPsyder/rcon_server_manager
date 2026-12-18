@@ -4,6 +4,10 @@
 # Drives the real scripts/dev.ps1 entry point (not a reimplementation).
 # Exit 0 only if success path and controlled failure path both behave.
 
+param(
+  [ValidateRange(1, 65535)][int]$ApiPort = 8080,
+  [ValidateRange(1, 65535)][int]$UiPort = 5173
+)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
@@ -41,7 +45,7 @@ function Invoke-DevScript {
     }
 
     $p = Start-Process -FilePath "powershell.exe" -ArgumentList @(
-      "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $devScript
+      "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$devScript`"", "-ApiPort", "$ApiPort", "-UiPort", "$UiPort"
     ) -WorkingDirectory $root -Wait -PassThru -WindowStyle Hidden `
       -RedirectStandardOutput $OutLog -RedirectStandardError "$OutLog.err"
     return $p.ExitCode
@@ -55,19 +59,21 @@ function Invoke-DevScript {
 
 function Assert-EndpointsHealthy {
   param([string]$Label)
-  $api = Invoke-WebRequest "http://127.0.0.1:8080/api/health" -TimeoutSec 5 -UseBasicParsing
+  $api = Invoke-WebRequest "http://127.0.0.1:$ApiPort/api/health" -TimeoutSec 5 -UseBasicParsing
   if ($api.StatusCode -ne 200) { throw "$Label API status $($api.StatusCode)" }
   $api.Content | Set-Content -Path (Join-Path $scratch "api-health-$Label.json") -Encoding utf8
   $json = $api.Content | ConvertFrom-Json
   if ($json.status -ne "ok") { throw "$Label health status is '$($json.status)', expected ok" }
 
-  $ui = Invoke-WebRequest "http://127.0.0.1:5173/" -TimeoutSec 5 -UseBasicParsing
+  $ui = Invoke-WebRequest "http://127.0.0.1:$UiPort/" -TimeoutSec 5 -UseBasicParsing
   if ($ui.StatusCode -ne 200) { throw "$Label UI status $($ui.StatusCode)" }
   if (-not $ui.Content -or $ui.Content.Length -lt 50) { throw "$Label UI body too short" }
   if ($ui.Content -notmatch "<html|<!DOCTYPE html|id=`"root`"") {
     throw "$Label UI body does not look like the Vite/app shell"
   }
   $ui.Content | Set-Content -Path (Join-Path $scratch "ui-root-$Label.html") -Encoding utf8
+  $proxy = Invoke-RestMethod "http://127.0.0.1:$UiPort/api/health" -TimeoutSec 5
+  if ($proxy.status -ne "ok") { throw "$Label UI proxy did not reach the API" }
   Write-Host "OK endpoints ($Label)"
 }
 

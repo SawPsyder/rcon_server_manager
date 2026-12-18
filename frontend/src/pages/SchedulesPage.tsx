@@ -327,22 +327,27 @@ export default function SchedulesPage() {
     load().catch((e) => setError(String(e)));
   }, [load]);
 
+  const selectedServerType = selectedServer?.server_type || "";
   useEffect(() => {
-    if (!selectedServer || selectedServer.server_type !== "sandstorm") {
+    if (selectedServerType !== "sandstorm") {
       setMaps([]);
       setGamemodeLabels({});
       return;
     }
+    let active = true;
     Promise.all([api.maps("sandstorm"), api.gamemodeLabels("sandstorm")])
       .then(([mp, labels]) => {
+        if (!active) return;
         setMaps(mp);
         setGamemodeLabels(labels);
       })
       .catch(() => {
+        if (!active) return;
         setMaps([]);
         setGamemodeLabels({});
       });
-  }, [selectedServer?.id, selectedServer?.server_type]);
+    return () => { active = false; };
+  }, [selectedServerType]);
 
   /** Union of lightings across the map catalog for map-less actions. */
   const catalogLightings = useMemo(() => {
@@ -586,12 +591,10 @@ export default function SchedulesPage() {
     });
   };
 
-  const actionCatalog = meta?.action_types || [];
   const checkOptions = meta?.check_types || [];
 
-  const selectedServerType = selectedServer?.server_type || "";
-
   const actionOptions = useMemo(() => {
+    const actionCatalog = meta?.action_types || [];
     if (!selectedServerType) {
       return actionCatalog.filter(
         (a) => !a.server_types || a.server_types.length === 0
@@ -600,7 +603,7 @@ export default function SchedulesPage() {
     return actionCatalog.filter((a) =>
       actionAllowedForServerType(a, selectedServerType, actionCatalog)
     );
-  }, [actionCatalog, selectedServerType]);
+  }, [meta?.action_types, selectedServerType]);
 
   const onServerChange = (nextId: number | "") => {
     const nextServer =

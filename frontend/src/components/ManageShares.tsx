@@ -1,30 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import {
-  api,
-  ChartShare,
-  MapShare,
-  StatsShare,
-} from "../api";
-
-type Props = {
-  serverId: number;
-  /** Palworld map share row; other types have no /share/m/… kind. */
-  mapAvailable: boolean;
-  /** Stats-dashboard map-ranking toggle (Sandstorm). */
-  mapRankingAvailable: boolean;
-};
+import { api, ApiError, type ServerShares } from "../api";
 
 type Kind = "chart" | "stats" | "map";
-
-async function copyShareUrl(urlPath: string): Promise<string> {
-  const url = `${window.location.origin}${urlPath}`;
-  try {
-    await navigator.clipboard.writeText(url);
-    return "Link copied";
-  } catch {
-    return url;
-  }
-}
+type Feedback = string | { url: string };
 
 function KindRow({
   title,
@@ -40,7 +18,7 @@ function KindRow({
   description: string;
   live: boolean;
   busy: boolean;
-  msg: string;
+  msg?: Feedback;
   extra?: ReactNode;
   onCopy: () => void;
   onRevoke: () => void;
@@ -75,197 +53,126 @@ function KindRow({
         </button>
         {extra}
       </div>
-      {msg ? <div className="manage-shares-msg muted">{msg}</div> : null}
+      {typeof msg === "object" ? (
+        <label>
+          Copy this link manually
+          <input readOnly value={msg.url} onFocus={(event) => event.target.select()} />
+        </label>
+      ) : msg ? <div role="status" className="manage-shares-msg muted">{msg}</div> : null}
     </div>
   );
 }
 
-export default function ManageShares({
-  serverId,
-  mapAvailable,
-  mapRankingAvailable,
-}: Props) {
+export default function ManageShares({ serverId, mapOnly = false }: { serverId: number; mapOnly?: boolean }) {
   const [open, setOpen] = useState(false);
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [chart, setChart] = useState<ChartShare | null>(null);
-  const [stats, setStats] = useState<StatsShare | null>(null);
-  const [mapShare, setMapShare] = useState<MapShare | null>(null);
+  const [shares, setShares] = useState<ServerShares | null>(null);
   const [includeMapRanking, setIncludeMapRanking] = useState(false);
-  const [busy, setBusy] = useState<Kind | null>(null);
-  const [msg, setMsg] = useState<Partial<Record<Kind, string>>>({});
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<Partial<Record<Kind, Feedback>>>({});
+  const trigger = useRef<HTMLButtonElement>(null);
   const loadGen = useRef(0);
-
-  const showMap = mapAvailable;
-  const showMapRanking = mapRankingAvailable;
 
   const load = useCallback(async () => {
     const gen = ++loadGen.current;
-    setLoading(true);
     setError("");
+    setShares(null);
+    setMsg({});
     try {
       const data = await api.listServerShares(serverId);
       if (gen !== loadGen.current) return;
-      setChart(data.chart);
-      setStats(data.stats);
-      setMapShare(data.map_available ? data.map : null);
+      setShares(data);
       setIncludeMapRanking(Boolean(data.stats?.include_map_ranking));
     } catch (err) {
-      if (gen !== loadGen.current) return;
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (gen === loadGen.current) setLoading(false);
+      if (gen === loadGen.current) setError(err instanceof Error ? err.message : String(err));
     }
   }, [serverId]);
 
   useEffect(() => {
     if (!open) return;
     void load();
-    return () => {
-      loadGen.current += 1;
-    };
-  }, [open, load]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDoc = (e: MouseEvent) => {
-      const t = e.target as HTMLElement | null;
-      if (t?.closest?.("[data-manage-shares]")) return;
+    const onDoc = (e: PointerEvent) => {
+      if (e.target instanceof Element && e.target.closest("[data-manage-shares]")) return;
       setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key !== "Escape") return;
+      setOpen(false);
+      trigger.current?.focus();
     };
-    document.addEventListener("mousedown", onDoc);
+    document.addEventListener("pointerdown", onDoc);
     document.addEventListener("keydown", onKey);
     return () => {
-      document.removeEventListener("mousedown", onDoc);
+      loadGen.current += 1;
+      document.removeEventListener("pointerdown", onDoc);
       document.removeEventListener("keydown", onKey);
     };
-  }, [open]);
+  }, [open, load]);
 
-  const setKindMsg = (kind: Kind, text: string) => {
-    setMsg((prev) => ({ ...prev, [kind]: text }));
-    window.setTimeout(() => {
-      setMsg((prev) => (prev[kind] === text ? { ...prev, [kind]: "" } : prev));
-    }, 4000);
-  };
-
-  const onCopyChart = async () => {
+  const run = async (kind: Kind, action: () => Promise<Feedback>) => {
     if (busy) return;
-    setBusy("chart");
+    setBusy(true);
+    setMsg({});
     try {
-      const share = await api.createChartShare(serverId);
-      setChart(share);
-      setKindMsg("chart", await copyShareUrl(share.url_path));
+      const message = await action();
+      setMsg({ [kind]: message });
     } catch (err) {
-      setKindMsg("chart", err instanceof Error ? err.message : String(err));
+      if (err instanceof ApiError && err.status === 409) await load();
+      setMsg({ [kind]: err instanceof Error ? err.message : String(err) });
     } finally {
-      setBusy(null);
+      setBusy(false);
     }
   };
 
-  const onRevokeChart = async () => {
-    if (busy || !chart) return;
-    if (!confirm("Revoke the public chart link? Anyone with it will lose access.")) {
+  const copy = (kind: Kind) => run(kind, async () => {
+    if (!shares) return "";
+    // Copy an existing URL directly during the user gesture. A copy must
+    // never recreate a link another operator just revoked.
+    let share = shares[kind];
+    if (!share) {
+      if (kind === "stats") {
+        const stats = await api.saveStatsShare(serverId, null, includeMapRanking);
+        setShares({ ...shares, stats });
+        setIncludeMapRanking(stats.include_map_ranking);
+        share = stats;
+      } else {
+        share = await (kind === "map" ? api.createMapShare(serverId) : api.createChartShare(serverId));
+        setShares({ ...shares, [kind]: share });
+      }
+    }
+    const url = window.location.origin + share.url_path;
+    try {
+      await navigator.clipboard.writeText(url);
+      return "Link copied";
+    } catch {
+      return { url };
+    }
+  });
+
+  const revoke = (kind: Kind) => {
+    const share = shares?.[kind];
+    if (!shares || !share || !confirm("Revoke this public link? Anyone with it will lose access.")) return;
+    void run(kind, async () => {
+      const remove = { chart: api.deleteChartShare, stats: api.deleteStatsShare, map: api.deleteMapShare };
+      await remove[kind](serverId, share.token);
+      setShares({ ...shares, [kind]: null });
+      if (kind === "stats") setIncludeMapRanking(false);
+      return "Share revoked";
+    });
+  };
+
+  const onToggleMapRanking = (checked: boolean) => {
+    const statsShare = shares?.stats;
+    if (!shares || !statsShare) {
+      setIncludeMapRanking(checked);
       return;
     }
-    setBusy("chart");
-    try {
-      await api.deleteChartShare(serverId);
-      setChart(null);
-      setKindMsg("chart", "Share revoked");
-    } catch (err) {
-      setKindMsg("chart", err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const onCopyStats = async () => {
-    if (busy) return;
-    setBusy("stats");
-    try {
-      const share = await api.createStatsShare(
-        serverId,
-        showMapRanking && includeMapRanking ? true : undefined
-      );
-      setStats(share);
-      setIncludeMapRanking(Boolean(share.include_map_ranking));
-      setKindMsg("stats", await copyShareUrl(share.url_path));
-    } catch (err) {
-      setKindMsg("stats", err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const onRevokeStats = async () => {
-    if (busy || !stats) return;
-    if (
-      !confirm(
-        "Revoke the public dashboard link? Anyone with it will lose access."
-      )
-    ) {
-      return;
-    }
-    setBusy("stats");
-    try {
-      await api.deleteStatsShare(serverId);
-      setStats(null);
-      setKindMsg("stats", "Share revoked");
-    } catch (err) {
-      setKindMsg("stats", err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const onToggleMapRanking = async (checked: boolean) => {
-    setIncludeMapRanking(checked);
-    if (!stats || busy) return;
-    setBusy("stats");
-    try {
-      const share = await api.createStatsShare(serverId, checked);
-      setStats(share);
-      setIncludeMapRanking(Boolean(share.include_map_ranking));
-    } catch (err) {
-      setIncludeMapRanking(!checked);
-      setKindMsg("stats", err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const onCopyMap = async () => {
-    if (busy) return;
-    setBusy("map");
-    try {
-      const share = await api.createMapShare(serverId);
-      setMapShare(share);
-      setKindMsg("map", await copyShareUrl(share.url_path));
-    } catch (err) {
-      setKindMsg("map", err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const onRevokeMap = async () => {
-    if (busy || !mapShare) return;
-    if (!confirm("Revoke the public map link? Anyone with it will lose access.")) {
-      return;
-    }
-    setBusy("map");
-    try {
-      await api.deleteMapShare(serverId);
-      setMapShare(null);
-      setKindMsg("map", "Share revoked");
-    } catch (err) {
-      setKindMsg("map", err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(null);
-    }
+    void run("stats", async () => {
+      const stats = await api.saveStatsShare(serverId, statsShare.token, checked);
+      setShares({ ...shares, stats });
+      setIncludeMapRanking(stats.include_map_ranking);
+      return "Map ranking updated";
+    });
   };
 
   return (
@@ -273,13 +180,15 @@ export default function ManageShares({
       <button
         type="button"
         className="btn small"
+        disabled={busy && !open}
+        ref={trigger}
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-controls="manage-shares-popover"
         title="Manage public share links"
         onClick={() => setOpen((v) => !v)}
       >
-        Share
+        {mapOnly ? "Share map" : "Share"}
       </button>
       {open ? (
         <div
@@ -291,55 +200,70 @@ export default function ManageShares({
           <h2 id="manage-shares-title" className="manage-shares-title">
             Manage shares
           </h2>
-          {error ? <div className="alert error">{error}</div> : null}
-          <KindRow
-            title="Player-count chart"
-            description="Public /share/c/… link. Counts only — no player names."
-            live={Boolean(chart)}
-            busy={busy === "chart" || loading}
-            msg={msg.chart || ""}
-            onCopy={() => void onCopyChart()}
-            onRevoke={() => void onRevokeChart()}
-          />
-          <KindRow
-            title="Stats dashboard"
-            description="Public /share/s/… link. Chart, live roster, and top 25."
-            live={Boolean(stats)}
-            busy={busy === "stats" || loading}
-            msg={msg.stats || ""}
-            onCopy={() => void onCopyStats()}
-            onRevoke={() => void onRevokeStats()}
-            extra={
-              showMapRanking ? (
-                <label
-                  className="toggle-switch"
-                  title="Include Sandstorm map popularity on the public dashboard"
-                >
-                  <span className="toggle-switch-label">Map ranking</span>
-                  <input
-                    type="checkbox"
-                    checked={includeMapRanking}
-                    disabled={busy === "stats" || loading}
-                    onChange={(e) => void onToggleMapRanking(e.target.checked)}
-                  />
-                  <span className="toggle-switch-track" aria-hidden>
-                    <span className="toggle-switch-thumb" />
-                  </span>
-                </label>
-              ) : null
-            }
-          />
-          {showMap ? (
-            <KindRow
-              title="Palworld map"
-              description="Public /share/m/… link. Live world overlay (no account ids)."
-              live={Boolean(mapShare)}
-              busy={busy === "map" || loading}
-              msg={msg.map || ""}
-              onCopy={() => void onCopyMap()}
-              onRevoke={() => void onRevokeMap()}
-            />
-          ) : null}
+          {error ? (
+            <div className="alert error" role="alert">
+              {error} <button className="btn small" onClick={load}>Try again</button>
+            </div>
+          ) : !shares ? (
+            <div role="status">Loading shares…</div>
+          ) : mapOnly && !shares.map_available ? (
+            <div role="status">Map sharing is unavailable for this server.</div>
+          ) : (
+            <>
+              {!mapOnly && (
+                <KindRow
+                  title="Player-count chart"
+                  description="Public player counts. Player names stay private."
+                  live={Boolean(shares.chart)}
+                  busy={busy}
+                  msg={msg.chart}
+                  onCopy={() => void copy("chart")}
+                  onRevoke={() => revoke("chart")}
+                />
+              )}
+              {!mapOnly && (
+                <KindRow
+                  title="Stats dashboard"
+                  description="Public chart and top 25, including player names and the live roster when available."
+                  live={Boolean(shares.stats)}
+                  busy={busy}
+                  msg={msg.stats}
+                  onCopy={() => void copy("stats")}
+                  onRevoke={() => revoke("stats")}
+                  extra={
+                    shares.map_ranking_available ? (
+                      <label
+                        className="toggle-switch"
+                        title="Include Sandstorm map popularity on the public dashboard"
+                      >
+                        <span className="toggle-switch-label">Map ranking</span>
+                        <input
+                          type="checkbox"
+                          checked={includeMapRanking}
+                          disabled={busy}
+                          onChange={(e) => void onToggleMapRanking(e.target.checked)}
+                        />
+                        <span className="toggle-switch-track" aria-hidden>
+                          <span className="toggle-switch-thumb" />
+                        </span>
+                      </label>
+                    ) : null
+                  }
+                />
+              )}
+              {shares.map_available ? (
+                <KindRow
+                  title="Palworld map"
+                  description="Public live map with player names and locations."
+                  live={Boolean(shares.map)}
+                  busy={busy}
+                  msg={msg.map}
+                  onCopy={() => void copy("map")}
+                  onRevoke={() => revoke("map")}
+                />
+              ) : null}
+            </>
+          )}
         </div>
       ) : null}
     </div>

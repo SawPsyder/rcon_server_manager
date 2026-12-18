@@ -47,40 +47,50 @@ class StatsCollector:
             row = db.query(Setting).filter(Setting.key == "stats_interval_seconds").first()
             if row:
                 try:
-                    return max(15.0, float(row.value))
-                except ValueError:
+                    return min(3600.0, max(15.0, float(row.value)))
+                except (TypeError, ValueError):
                     pass
         finally:
             db.close()
         return float(DEFAULT_STATS_INTERVAL)
 
     def _run(self) -> None:
+        interval = DEFAULT_STATS_INTERVAL
         while not self._stop.is_set():
             try:
-                self.sample_all()
+                # Reading the settings also needs the database. A temporary
+                # outage must not kill this thread until the next restart.
+                interval = self._interval_seconds()
+                self.sample_all(interval)
             except Exception:
                 logger.exception("Stats collector cycle failed")
-            interval = self._interval_seconds()
             self._stop.wait(interval)
 
-    def sample_all(self) -> int:
+    def sample_all(self, interval: float | None = None) -> int:
         """Query every configured server once. Returns number of samples written."""
         settings = get_settings()
-        db = SessionLocal()
-        written = 0
-        try:
+        if interval is None:
+            interval = self._interval_seconds()
+        max_tick = max(interval * 2.5, 180.0)
+        with SessionLocal() as db:
             servers = db.query(Server).all()
-            now = datetime.now(timezone.utc)
             timeout_row = db.query(Setting).filter(Setting.key == "query_timeout").first()
             try:
                 timeout = float(timeout_row.value) if timeout_row else settings.query_timeout
             except (TypeError, ValueError):
                 timeout = settings.query_timeout
 
-            interval = self._interval_seconds()
-            max_tick = max(interval * 2.5, 180.0)
-
-            for server in servers:
+        # Release the read connection before network I/O. Commit each server
+        # independently so a bad response cannot discard the rest of the cycle.
+        written = 0
+        for server in servers:
+            if self._stop.is_set():
+                break
+            server_id = server.id
+            db = SessionLocal()
+            try:
+                db.add(server)
+                now = datetime.now(timezone.utc)
                 password = decrypt_secret(server.rcon_password_enc)
                 st = getattr(server, "server_type", None) or DEFAULT_SERVER_TYPE
                 try:
@@ -194,25 +204,26 @@ class StatsCollector:
                 # read successfully, even when it came back empty.
                 if snap.get("roster_known") or snap.get("player_list"):
                     try:
-                        update_presence(
-                            db,
-                            server_id=server.id,
-                            online_players=snap.get("player_list") or [],
-                            now=now,
-                            max_tick_seconds=max_tick,
-                        )
+                        with db.begin_nested():
+                            update_presence(
+                                db,
+                                server_id=server_id,
+                                online_players=snap.get("player_list") or [],
+                                now=now,
+                                max_tick_seconds=max_tick,
+                            )
                     except Exception:
                         logger.exception(
-                            "Presence update failed for server %s", server.id
+                            "Presence update failed for server %s", server_id
                         )
 
+                db.commit()
                 written += 1
-            db.commit()
-        except Exception:
-            db.rollback()
-            raise
-        finally:
-            db.close()
+            except Exception:
+                db.rollback()
+                logger.exception("Stats collection failed for server %s", server_id)
+            finally:
+                db.close()
         return written
 
 

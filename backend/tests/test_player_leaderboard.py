@@ -5,10 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
 
-from app.models import Base, PlayerServerStats, Server
+from app.models import PlayerServerStats, Server
 from app.services.player_leaderboard import build_player_leaderboard
 
 STEAM_A = "76561198000000001"
@@ -18,17 +16,6 @@ STEAM_A_PREFIXED = f"steam_{STEAM_A}"
 GDK = "gdk_2535470764765514"
 
 T0 = datetime(2026, 8, 1, 12, 0, tzinfo=timezone.utc)
-
-
-@pytest.fixture
-def db():
-    engine = create_engine("sqlite://")
-    Base.metadata.create_all(engine)
-    session = sessionmaker(bind=engine)()
-    try:
-        yield session
-    finally:
-        session.close()
 
 
 def _server(db, sid: int, name: str, server_type: str = "sandstorm") -> Server:
@@ -127,6 +114,19 @@ def test_server_filter_uses_per_server_rank(db):
     assert by_name["Alice"]["overall_seconds"] == 5010
 
 
+def test_server_filter_sorts_by_local_character_name_before_pagination(db):
+    _server(db, 1, "Alpha")
+    _server(db, 2, "Beta")
+    _stats(db, server_id=1, steam_id=STEAM_A, name="Alice", total=10, last=T0)
+    _stats(db, server_id=1, steam_id=STEAM_B, name="Bob", total=20, last=T0)
+    _stats(db, server_id=2, steam_id=STEAM_A, name="Zoe", total=30, last=T0 + timedelta(days=1))
+    page = build_player_leaderboard(
+        db, allowed_server_ids=None, server_id=1, sort="name", order="asc", page_size=1
+    )
+    assert page["players"][0]["display_name"] == "Alice"
+    assert page["players"][0]["overall_seconds"] == 40
+
+
 def test_grant_scope_hides_other_servers(db):
     _server(db, 1, "Alpha")
     _server(db, 2, "Beta")
@@ -182,6 +182,17 @@ def test_pagination(db):
     assert page2["players"][0]["rank"] == 3
 
 
+@pytest.mark.parametrize("server_id", [None, 1])
+def test_search_does_not_change_playtime_rank(db, server_id):
+    _server(db, 1, "Alpha")
+    _stats(db, server_id=1, steam_id=STEAM_A, name="Alice", total=200)
+    _stats(db, server_id=1, steam_id=STEAM_B, name="Bob", total=100)
+    result = build_player_leaderboard(db, allowed_server_ids={1}, server_id=server_id, q="Bob")
+    assert result["total"] == 1
+    assert result["players"][0]["rank"] == 2
+    assert result["players"][0]["ranked_players"] == 2
+
+
 def test_online_flag_from_open_session(db):
     _server(db, 1, "Alpha")
     _stats(
@@ -209,6 +220,15 @@ def test_online_flag_from_open_session(db):
     assert by_name["OnlineOne"]["last_seen_pretty"] == "Online"
     assert 1 in by_name["OnlineOne"]["online_server_ids"]
     assert by_name["OfflineOne"]["online"] is False
+
+
+def test_recently_closed_session_is_not_shown_as_online(db):
+    _server(db, 1, "Alpha")
+    _stats(db, server_id=1, steam_id=STEAM_A, name="Alice", total=60, online=False)
+    result = build_player_leaderboard(db, allowed_server_ids=None, now=T0 + timedelta(seconds=5))
+    player = result["players"][0]
+    assert player["last_seen_pretty"] == "just now"
+    assert player["servers"][0]["last_seen_pretty"] == "just now"
 
 
 def test_empty_grants_returns_empty(db):

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import {
   api,
@@ -135,10 +135,13 @@ export default function ServerDetailPage() {
   const location = useLocation();
   const { isAdmin } = useAuth();
   const serverId = Number(serverIdParam);
-  const validServerId = Number.isFinite(serverId) && serverId > 0 ? serverId : null;
+  const validServerId = Number.isSafeInteger(serverId) && serverId > 0 ? serverId : null;
   const backSearch = overviewBackSearch(location.state);
 
-  const [servers, setServers] = useState<Server[]>([]);
+  const [selectedServer, setSelectedServer] = useState<Server | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const statusRequest = useRef(0);
   const [status, setStatus] = useState<ServerStatus | null>(null);
   const [maps, setMaps] = useState<MapConfig[]>([]);
   const [labels, setLabels] = useState<Record<string, string>>({});
@@ -176,11 +179,6 @@ export default function ServerDetailPage() {
   const [canSetDefaultMap, setCanSetDefaultMap] = useState(false);
   const [defaultMapBusy, setDefaultMapBusy] = useState(false);
   const [defaultMapMessage, setDefaultMapMessage] = useState("");
-
-  const selectedServer = useMemo(
-    () => (validServerId ? servers.find((s) => s.id === validServerId) || null : null),
-    [servers, validServerId]
-  );
 
   const serverType = selectedServer?.server_type || status?.server_type || "sandstorm";
   const typeLabel = useMemo(
@@ -276,17 +274,6 @@ export default function ServerDetailPage() {
     setDossierOpen(true);
   };
 
-  const loadBase = useCallback(async () => {
-    const [sv, st, ty] = await Promise.all([
-      api.listServers(),
-      api.settings(),
-      api.serverTypes(),
-    ]);
-    setServers(sv);
-    setSettings(st);
-    setServerTypes(ty);
-  }, []);
-
   const loadServerExtras = useCallback(async (server: Server) => {
     const st = server.server_type || "sandstorm";
     try {
@@ -315,33 +302,23 @@ export default function ServerDetailPage() {
 
   const refreshStatus = useCallback(async () => {
     if (!validServerId) return;
+    const request = ++statusRequest.current;
     try {
       const s = await api.status(validServerId);
+      if (request !== statusRequest.current) return;
       setStatus(s);
-      // Keep server list cache in sync so re-select stays instant
-      setServers((prev) =>
-        prev.map((srv) =>
-          srv.id === validServerId
-            ? {
-                ...srv,
-                last_hostname: s.hostname ?? srv.last_hostname,
-                last_map: s.map ?? srv.last_map,
-                last_lighting: s.lighting ?? srv.last_lighting,
-                last_gamemode: s.gamemode ?? srv.last_gamemode,
-                last_coop_or_versus: s.coop_or_versus ?? srv.last_coop_or_versus,
-                last_players: s.players ?? srv.last_players,
-                last_max_players: s.max_players ?? srv.last_max_players,
-                last_online: s.online,
-                last_status_at: s.last_status_at ?? srv.last_status_at,
-              }
-            : srv
-        )
-      );
       const steamIds = (s.player_list || [])
         .map((p) => p.steamid || "")
         .filter(Boolean);
       if (steamIds.length) refreshIdentityFlags(steamIds);
     } catch (e) {
+      if (request !== statusRequest.current) return;
+      if (e instanceof ApiError && (e.status === 403 || e.status === 404)) {
+        setSelectedServer(null);
+        setStatus(null);
+        setLoadError("This server was removed or you no longer have access.");
+        return;
+      }
       setStatus((prev) => ({
         online: false,
         host: prev?.host || "",
@@ -364,25 +341,43 @@ export default function ServerDetailPage() {
   }, [validServerId, refreshIdentityFlags]);
 
   useEffect(() => {
-    loadBase().catch((e) => setOutput(String(e)));
-  }, [loadBase]);
+    if (!validServerId) return;
+    let active = true;
+    Promise.all([api.getServer(validServerId), api.settings(), api.serverTypes()])
+      .then(([server, nextSettings, types]) => {
+        if (!active) return;
+        setSelectedServer(server);
+        setSettings(nextSettings);
+        setServerTypes(types);
+        setStatus(statusFromServerCache(server));
+      })
+      .catch((e) => {
+        if (active) setLoadError(e instanceof Error ? e.message : String(e));
+      });
+    return () => { active = false; };
+  }, [validServerId, attempt]);
 
   useEffect(() => {
-    if (!validServerId || !selectedServer) return;
-    // Seed from list payload already returned by /api/servers (includes last_*)
-    setStatus(statusFromServerCache(selectedServer));
-    loadServerExtras(selectedServer);
-    refreshStatus();
-    refreshStartupEligibility(selectedServer);
-    // Only re-seed when the selected server id changes - not when cache fields update after poll
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional: avoid loop with setServers in refreshStatus
-  }, [validServerId, selectedServer?.id, refreshStatus, loadServerExtras, refreshStartupEligibility]);
+    if (!selectedServer) return;
+    void loadServerExtras(selectedServer);
+    void refreshStartupEligibility(selectedServer);
+  }, [selectedServer, loadServerExtras, refreshStartupEligibility]);
 
   useEffect(() => {
-    if (!validServerId || !settings) return;
-    const t = window.setInterval(refreshStatus, settings.poll_interval_seconds * 1000);
-    return () => window.clearInterval(t);
-  }, [validServerId, settings, refreshStatus]);
+    if (!selectedServer || !settings) return;
+    let active = true;
+    let timer: number | undefined;
+    const poll = async () => {
+      await refreshStatus();
+      if (active) timer = window.setTimeout(poll, settings.poll_interval_seconds * 1000);
+    };
+    void poll();
+    return () => {
+      active = false;
+      statusRequest.current += 1;
+      window.clearTimeout(timer);
+    };
+  }, [selectedServer, settings, refreshStatus]);
 
   useEffect(() => {
     if (!selectedMap) {
@@ -404,14 +399,17 @@ export default function ServerDetailPage() {
       setTravelPreview("");
       return;
     }
+    let active = true;
+    setTravelPreview("");
     api
       .travelPreview({
         map_id: Number(mapId),
         gamemode_key: gamemode,
         lighting,
       })
-      .then((r) => setTravelPreview(r.command))
-      .catch(() => setTravelPreview(""));
+      .then((r) => { if (active) setTravelPreview(r.command); })
+      .catch(() => { if (active) setTravelPreview(""); });
+    return () => { active = false; };
   }, [mapId, gamemode, lighting]);
 
   const showResult = (title: string, res: { ok: boolean; response: string; error?: string | null; command: string }) => {
@@ -555,28 +553,28 @@ export default function ServerDetailPage() {
     );
   }
 
-  if (servers.length > 0 && !selectedServer) {
+  if (loadError) {
     return (
       <div className="card">
-        <h2>Server not found</h2>
-        <p className="muted">No server with id {validServerId} is configured.</p>
-        <Link className="btn primary" to={{ pathname: "/", search: backSearch }}>
-          Back to overview
-        </Link>
+        <h2>Server unavailable</h2>
+        <p role="alert">{loadError}</p>
+        <div className="row wrap">
+          <button className="btn primary" onClick={() => {
+            setLoadError("");
+            setAttempt((value) => value + 1);
+          }}>
+            Try again
+          </button>
+          <Link className="btn ghost" to={{ pathname: "/", search: backSearch }}>
+            Back to overview
+          </Link>
+        </div>
       </div>
     );
   }
 
-  if (!servers.length) {
-    return (
-      <div className="card">
-        <h2>No servers configured</h2>
-        <p className="muted">Add a game server to start querying and using RCON.</p>
-        <Link className="btn primary" to="/servers">
-          Go to Servers
-        </Link>
-      </div>
-    );
+  if (!selectedServer) {
+    return <div className="card" role="status">Loading server…</div>;
   }
 
   return (
@@ -592,12 +590,7 @@ export default function ServerDetailPage() {
           </button>
         </div>
         <div className="row wrap server-detail-header-flags">
-          <ManageShares
-            key={validServerId}
-            serverId={validServerId}
-            mapAvailable={serverType === "palworld"}
-            mapRankingAvailable={features.map_ranking}
-          />
+          <ManageShares serverId={validServerId} />
           <div className={`pill ${status?.online ? "online" : "offline"}`}>
             {status?.online ? "ONLINE" : "OFFLINE"}
             {status?.ping_ms != null && status.online ? ` · ${status.ping_ms} ms` : ""}

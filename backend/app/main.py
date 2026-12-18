@@ -1,9 +1,15 @@
+import os
+import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.api import (
     auth,
@@ -36,15 +42,132 @@ from app.services.pterodactyl_poller import poller as pterodactyl_poller
 from app.services.schedule_runner import runner as schedule_runner
 from app.services.stats_collector import collector
 
-app = FastAPI(title="RCON Server Manager", version="0.2.0")
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:8080", "http://127.0.0.1:8080"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+def _on_startup() -> None:
+    from app.config import get_settings
+
+    settings = get_settings()
+    if settings.secret_key.strip() in {
+        "", "change-me", "dev-secret-change-me", "change-me-to-a-long-random-string"
+    }:
+        raise RuntimeError(
+            "Set SECRET_KEY to a long random value before starting the server."
+        )
+    wait_for_database()
+    Base.metadata.create_all(bind=engine)
+    run_migrations(engine)
+    db = SessionLocal()
+    try:
+        ensure_admin(db)
+        seed_if_empty(db)
+    finally:
+        db.close()
+    collector.start()
+    pterodactyl_poller.start()
+    schedule_runner.start()
+
+
+def _on_shutdown() -> None:
+    collector.stop()
+    pterodactyl_poller.stop()
+    schedule_runner.stop()
+    from app.services.dune_api import dune_pool
+    from app.services.palworld_api import palworld_pool
+    from app.services.pterodactyl_api import panel_registry
+    from app.services.rcon_pool import rcon_pool
+    from app.services.satisfactory_api import satisfactory_pool
+
+    rcon_pool.invalidate_all()
+    satisfactory_pool.invalidate_all()
+    palworld_pool.invalidate_all()
+    dune_pool.invalidate_all()
+    panel_registry.invalidate_all()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    _on_startup()
+    try:
+        yield
+    finally:
+        _on_shutdown()
+
+
+app = FastAPI(
+    title="RCON Server Manager",
+    version=os.getenv("APP_VERSION") or "development",
+    lifespan=lifespan,
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    # Pydantic's input can be the entire submitted form, including passwords
+    # and API keys. Clients only need the field, message and error type.
+    errors = [
+        {key: issue[key] for key in ("loc", "msg", "type") if key in issue}
+        for issue in exc.errors()
+    ]
+    return JSONResponse(status_code=422, content={"detail": errors})
+
+
+class ApiCors:
+    """Embedding sites may read public shares without access to admin sessions."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        local = [
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+            "http://localhost:8080",
+            "http://127.0.0.1:8080",
+        ]
+        self.private = CORSMiddleware(
+            app, allow_origins=local, allow_credentials=True, allow_methods=["*"], allow_headers=["*"]
+        )
+        self.public = CORSMiddleware(
+            app,
+            allow_origins=[*local, "https://sandstorm.crew-server.de", "https://crew-server.de"],
+            allow_methods=["GET"],
+        )
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        handler = self.public if scope.get("path", "").startswith("/api/public/") else self.private
+        await handler(scope, receive, send)
+
+
+app.add_middleware(ApiCors)
+
+
+# Only actual share routes can be framed. The SPA may navigate to other
+# routes without loading a new document (and thus no new CSP).
+_SHARE_PAGE = re.compile(r"/share/[cms]/[A-Za-z0-9_-]+/?")
+_SHARE_FRAME_ANCESTORS = (
+    "frame-ancestors 'self' https://crew-server.de "
+    "https://*.crew-server.de http://localhost:* http://127.0.0.1:*"
+)
+
+
+def security_headers(path: str) -> dict[str, str]:
+    headers = {"X-Content-Type-Options": "nosniff"}
+    if path.startswith("/api/"):
+        headers["Cache-Control"] = "no-store"
+        return headers
+    headers["Referrer-Policy"] = "no-referrer"
+    if _SHARE_PAGE.fullmatch(path):
+        headers["Content-Security-Policy"] = _SHARE_FRAME_ANCESTORS
+    else:
+        headers["Content-Security-Policy"] = "frame-ancestors 'none'"
+        headers["X-Frame-Options"] = "DENY"
+    return headers
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    for name, value in security_headers(request.url.path).items():
+        response.headers.setdefault(name, value)
+    return response
+
 
 # Authorization policy, in one place.
 #
@@ -84,51 +207,6 @@ app.include_router(satisfactory.router, dependencies=SCOPED)
 app.include_router(palworld.router, dependencies=SCOPED)
 app.include_router(dune.router, dependencies=SCOPED)
 app.include_router(server_pterodactyl.router, dependencies=SCOPED)
-
-
-@app.on_event("startup")
-def on_startup() -> None:
-    from app.config import get_settings
-
-    settings = get_settings()
-    if settings.secret_key in {"", "dev-secret-change-me"}:
-        # Forgeable sessions if this ships to a real host with the baked default.
-        import logging
-
-        logging.getLogger(__name__).warning(
-            "SECRET_KEY is the insecure default. Set SECRET_KEY to a long random "
-            "value before exposing this process to a network."
-        )
-    wait_for_database()
-    Base.metadata.create_all(bind=engine)
-    run_migrations(engine)
-    db = SessionLocal()
-    try:
-        ensure_admin(db)
-        seed_if_empty(db)
-    finally:
-        db.close()
-    collector.start()
-    pterodactyl_poller.start()
-    schedule_runner.start()
-
-
-@app.on_event("shutdown")
-def on_shutdown() -> None:
-    collector.stop()
-    pterodactyl_poller.stop()
-    schedule_runner.stop()
-    from app.services.dune_api import dune_pool
-    from app.services.palworld_api import palworld_pool
-    from app.services.pterodactyl_api import panel_registry
-    from app.services.rcon_pool import rcon_pool
-    from app.services.satisfactory_api import satisfactory_pool
-
-    rcon_pool.invalidate_all()
-    satisfactory_pool.invalidate_all()
-    palworld_pool.invalidate_all()
-    dune_pool.invalidate_all()
-    panel_registry.invalidate_all()
 
 
 def _pool_stats() -> dict:
@@ -182,7 +260,7 @@ STATIC_DIR = _resolve_static_dir()
 
 def _index_html() -> FileResponse:
     assert STATIC_DIR is not None
-    return FileResponse(STATIC_DIR / "index.html")
+    return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/", include_in_schema=False, response_model=None)
@@ -196,8 +274,7 @@ def root_entry():
                 "<h1>RCON Server Manager API</h1>"
                 "<p>Frontend assets were not found. Build the UI and restart:</p>"
                 "<pre style='background:#151b24;padding:1rem;border-radius:8px'>"
-                "cd frontend\nnpm install\nnpm run build\n"
-                "Copy-Item -Recurse frontend/dist/* backend/app/static/\n"
+                "cd frontend\nnpm ci\nnpm run build\n"
                 "# or: docker compose up --build"
                 "</pre>"
                 "<p>API health: <a href='/api/health' style='color:#e8a23a'>/api/health</a></p>"
@@ -233,6 +310,8 @@ if STATIC_DIR is not None:
         except ValueError as exc:
             raise HTTPException(status_code=404, detail="Not Found") from exc
 
+        if candidate == STATIC_DIR / "index.html":
+            return _index_html()
         if candidate.is_file():
             return FileResponse(candidate)
 

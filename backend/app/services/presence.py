@@ -14,12 +14,14 @@ presence, moderation logs and the identity cache all agree on who is who.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
 from sqlalchemy.orm import Session
 
 from app.models import PlayerServerStats
+from app.services.identity_links import load_link_map, person_key
 
 
 def _remember(db: Session, identity: tuple[str, str] | None, name: str) -> None:
@@ -105,10 +107,14 @@ def update_presence(
         current[net_id] = p
         identities[net_id] = parsed
 
-    # All known stats for this server (need open sessions for leave detection)
+    # Only open sessions and returning accounts can change this tick.
     rows = (
         db.query(PlayerServerStats)
-        .filter(PlayerServerStats.server_id == server_id)
+        .filter(
+            PlayerServerStats.server_id == server_id,
+            PlayerServerStats.session_started_at.isnot(None)
+            | PlayerServerStats.steam_id.in_(current.keys()),
+        )
         .all()
     )
     by_steam = {r.steam_id: r for r in rows}
@@ -182,31 +188,62 @@ def update_presence(
     return online_stats
 
 
-def build_time_ranks(db: Session, server_id: int) -> dict[str, int]:
-    """
-    Rank all known players on this server by stored total_seconds (desc).
-    No online boost - same total as displayed. Competition ranking: 1,2,2,4.
-    """
-    rows = (
-        db.query(PlayerServerStats)
-        .filter(PlayerServerStats.server_id == server_id)
-        .all()
-    )
-    scored = [(r.steam_id, int(r.total_seconds or 0)) for r in rows]
-    scored.sort(key=lambda x: (-x[1], x[0]))
+def session_is_current(row: PlayerServerStats, sample_at: datetime | None) -> bool:
+    """An unreachable server gets a sample but no presence update.
 
+    The collector timestamps both writes together. Allow one second for
+    timestamp precision and accept more recent on-demand status updates.
+    """
+    if row.session_started_at is None:
+        return False
+    latest = _aware(sample_at)
+    seen = _aware(row.last_seen_at)
+    return latest is None or (seen is not None and seen >= latest - timedelta(seconds=1))
+
+
+def competition_ranks(scored: list[tuple[str, int]]) -> dict[str, int]:
+    """Competition ranking 1,2,2,4 on (key, score desc, key asc)."""
+    ordered = sorted(scored, key=lambda x: (-x[1], x[0]))
     ranks: dict[str, int] = {}
-    prev_total: int | None = None
+    prev_score: int | None = None
     prev_rank = 0
-    for index, (steam, total) in enumerate(scored, start=1):
-        if prev_total is None or total != prev_total:
-            rank = index
-            prev_rank = rank
-            prev_total = total
-        else:
-            rank = prev_rank
-        ranks[steam] = rank
+    for index, (key, score) in enumerate(ordered, start=1):
+        if prev_score is None or score != prev_score:
+            prev_rank = index
+            prev_score = score
+        ranks[key] = prev_rank
     return ranks
+
+
+@dataclass
+class Playtime:
+    seconds: int = 0
+    visits: int = 0
+    rank: int = 0
+
+
+def server_playtime(db: Session, server_id: int) -> tuple[dict[str, Playtime], int]:
+    """Per-account lookup of person-level totals and rank, like the Top 25."""
+    from app.services.identity import parse_net_id
+
+    links = load_link_map(db)
+    people: dict[str, Playtime] = {}
+    accounts: dict[str, Playtime] = {}
+    rows = db.query(
+        PlayerServerStats.steam_id, PlayerServerStats.total_seconds, PlayerServerStats.visit_count
+    ).filter(PlayerServerStats.server_id == server_id)
+    for net_id, seconds, visits in rows.yield_per(1000):
+        identity = parse_net_id(net_id)
+        if not identity:
+            continue
+        key = person_key(*identity, links)
+        person = people.setdefault(key, Playtime())
+        person.seconds += seconds
+        person.visits += visits
+        accounts[net_id] = person
+    for key, rank in competition_ranks([(k, p.seconds) for k, p in people.items()]).items():
+        people[key].rank = rank
+    return accounts, len(people)
 
 
 def format_ago(dt: datetime | None, now: datetime) -> str:
@@ -269,12 +306,13 @@ def enrich_player_list(
     now: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """Attach session/total/visit/rank/last_seen stats to a raw player list."""
+    if not player_list:
+        return []
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
 
-    ranks = build_time_ranks(db, server_id)
-    ranked_players = len(ranks)
+    totals, ranked_players = server_playtime(db, server_id)
 
     steam_ids = [
         str(p.get("steamid") or "").strip()
@@ -319,7 +357,8 @@ def enrich_player_list(
         session_seconds = 0
         total_seconds = 0
         visit_count = 0
-        rank: int | None = ranks.get(steam) if steam else None
+        person = totals.get(steam)
+        rank = person.rank if person else None
         last_seen_at: datetime | None = None
         last_seen_pretty = "-"
         previous_seen_at: datetime | None = None
@@ -327,8 +366,8 @@ def enrich_player_list(
         # now" is the only reading of last-seen that carries information.
         previous_seen_pretty = "-"
         if stats:
-            total_seconds = int(stats.total_seconds or 0)
-            visit_count = int(stats.visit_count or 0)
+            total_seconds = person.seconds if person else int(stats.total_seconds or 0)
+            visit_count = person.visits if person else int(stats.visit_count or 0)
             start = _aware(stats.session_started_at)
             if start is not None:
                 session_seconds = max(0, int((now - start).total_seconds()))

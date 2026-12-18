@@ -93,8 +93,6 @@ No ban list is shown for Palworld: the REST API has no endpoint for it, and bans
 
 Requires [Sergentval/pelican-egg-dune-awakening](https://github.com/Sergentval/pelican-egg-dune-awakening) with its admin UI enabled. Dune has no Source query or RCON — this manager talks to that egg's **admin HTTP** sidecar (default port `8090`). Store the egg's `DUNE_ADMIN_UI_PASSWORD`. The manager logs in, caches the 7-day Bearer token, and refreshes on 401.
 
-Egg repository: https://github.com/Sergentval/pelican-egg-dune-awakening
-
 - Live battlegroup status (instance count, online players, healthy maps)
 - Online roster with in-game character and Steam persona (one row per FLS account)
 - Kick and admin broadcast — the game has no ban command
@@ -107,7 +105,15 @@ Allocate the admin UI port on the egg (`DUNE_ADMIN_UI_ENABLED=1`, `DUNE_ADMIN_UI
 
 ## Quick start
 
-Use this Docker Compose stack with **Portainer**, plain `docker compose`, or any other Compose-compatible setup. Set the variables listed under [Environment variables](#environment-variables), and change the `/change/me/...` volume paths to storage on your host. After start, open port **8080** and sign in with `ADMIN_PASSWORD`.
+### Build from this checkout
+
+1. Copy `.env.example` to `.env` and choose **three separate secrets** for `ADMIN_PASSWORD`, `SECRET_KEY` and `POSTGRES_PASSWORD`. Generate the session key with `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
+2. Run `docker compose up -d --build` and check `docker compose ps`. The app uses port 8080. The database is published on loopback only, on port 5432 by default.
+3. Open [the dashboard](http://localhost:8080). Enter `ADMIN_PASSWORD` once to create the first administrator. Use the account email and its new password for subsequent sign-ins.
+
+### Deploy the published image
+
+The following stack works with **Portainer** or Docker Compose. Set the [environment variables](#environment-variables), replace both `/change/me/...` paths with persistent storage on your host, and follow the same first-run steps. Pin the image to a release number if you want to control when you upgrade.
 
 ```yaml
 services:
@@ -142,8 +148,9 @@ services:
       db:
         condition: service_healthy
     environment:
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
-      SECRET_KEY: ${SECRET_KEY}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
       DATA_DIR: /data
       SESSION_HTTPS_ONLY: ${SESSION_HTTPS_ONLY:-false}
       POSTGRES_HOST: db
@@ -153,7 +160,7 @@ services:
       POSTGRES_DB: ${POSTGRES_DB}
       DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
       DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
-      STEAM_WEB_API_KEY: ${STEAM_WEB_API_KEY}
+      STEAM_WEB_API_KEY: ${STEAM_WEB_API_KEY:-}
       # Email is configured in the app under Settings -> Email, not here
       # Optional Cloudflare Turnstile - both must be set or it stays off
       TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
@@ -168,6 +175,17 @@ networks:
 
 ---
 
+## Upgrading an existing installation
+
+- Back up the database and `DATA_DIR/.encryption_key` (or your configured `ENCRYPTION_KEY`) together. Keep the same encryption key so the manager can decrypt saved credentials.
+- Keep your existing `SECRET_KEY` unless it is a sample value. Startup rejects the supplied placeholders. Replacing the signing secret signs users out. An installation with an active administrator can leave `ADMIN_PASSWORD` unset.
+- Set `POSTGRES_PASSWORD` to the password for the **existing** database role. Older Compose installations may have used the fallback `rcon`. To rotate it, update the role in PostgreSQL and the app configuration together. Changing the environment alone leaves the existing role unchanged.
+- Restart the app against the existing database to apply schema updates. Check `/api/health`, sign in, and verify your servers, user grants and share links. A normal upgrade on the same database needs no export.
+
+### Moving from SQLite to PostgreSQL
+
+Run the current app once against SQLite to bring its schema up to date. Stop both app instances and back up the source. With the backend environment active, set `DATABASE_URL` to the **empty** PostgreSQL destination and run `python scripts/migrate_sqlite_to_postgres.py --sqlite data/app.db`. Adjust the source path if needed. The copy includes accounts, grants, schedules, history and public links. **`--force` replaces every app table in the destination.** Restore the original encryption key before starting the new instance.
+
 ## Environment variables
 
 | Variable | Required | Description |
@@ -176,6 +194,7 @@ networks:
 | `SECRET_KEY` | Yes | Secret used to sign session cookies |
 | `POSTGRES_HOST` | Yes (Compose) | Database hostname (`db` in the sample) |
 | `POSTGRES_PORT` | No | Default `5432` |
+| `POSTGRES_PUBLISH_PORT` | No | Host port for tools on `127.0.0.1` in the repository Compose stack. Defaults to `5432` |
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | Yes | Postgres credentials (must match the `db` service) |
 | `DATA_DIR` | Recommended | App data directory inside the container (sample uses `/data`) |
 | `ENCRYPTION_KEY` | No | Fernet key for encrypting stored server secrets; auto-created under `DATA_DIR` if empty |
@@ -193,8 +212,8 @@ networks:
 
 Each person gets their own account. There is no shared password.
 
-**First run.** With no administrator yet, the login screen offers *"First run? Create an
-administrator"*. Enter an email, a new password, and the `ADMIN_PASSWORD` from your
+**First run.** With no administrator yet, the login screen shows **Set up your
+administrator account**. Enter an email, a new password, and the `ADMIN_PASSWORD` from your
 environment. That creates the first admin and signs you in.
 
 **`ADMIN_PASSWORD` is inert from that moment on.** The claim endpoint returns 404 once an
@@ -213,12 +232,10 @@ see a **Temp locked** status on **Users** and can unlock the account immediately
 **Roles.**
 
 - **Administrator** — everything, including connection settings and user management.
-- **User** — only the servers an administrator grants them. On those servers they can do
-  everything an admin can: RCON, kick/ban/unban, map travel, the Palworld, Satisfactory,
-  and Dune: Awakening panels. They **cannot** see or edit connection settings (host,
-  ports, RCON password, TLS options), and servers they were not granted are invisible —
-  not merely hidden in the UI,
-  but 404 from the API.
+- **User** — only servers an administrator grants them. Operators can use the available
+  game controls and manage share links. They can see the public host and query port.
+  Connection editing, private management credentials, TLS options and schedules are
+  reserved for administrators. Requests for ungranted servers return HTTP 404.
 
 **Invitations.** Administrators invite users from **Users**. With email configured the
 invitation is emailed; without it, the one-time link is shown in the UI to pass on yourself.
@@ -247,6 +264,33 @@ account performed them.
 > first start, so everyone is signed out once and the login screen shows the first-run claim.
 > No data migration is needed — the schema changes are additive and admins bypass grants, so
 > a single-admin install behaves exactly as before.
+
+### Public links and embeds
+
+Open a server and choose **Share**. Anyone with a link can view it without signing in.
+
+- **Player-count chart** shows player counts only.
+- **Stats dashboard** includes names in chart tooltips, the current roster where available, and the top 25 by playtime. You can enable map rankings on Sandstorm.
+- **Palworld map** shares the live map, including player names and locations.
+
+Use **Revoke** to disable a link. Creating a replacement generates a new URL.
+On chart and dashboard links, `?notitle=1&nobg=1` hides the heading and makes the page background transparent.
+Share pages allow framing from the same origin, HTTPS on `crew-server.de` and its subdomains, and local HTTP development on `localhost` or `127.0.0.1`. The admin interface blocks framing.
+
+An embedded stats dashboard sends `{type: "rcon:stats:resize", height}` when its content changes size.
+To size an iframe with `id="stats"` automatically, check the sender and the URL you embedded before applying the height.
+
+```js
+const frame = document.getElementById("stats")
+const origin = new URL(frame.src).origin
+window.addEventListener("message", (event) => {
+  if (event.origin !== origin || event.source !== frame.contentWindow) return
+  const { type, height } = event.data ?? {}
+  if (type === "rcon:stats:resize" && Number.isFinite(height) && height > 0) {
+    frame.style.height = height + "px"
+  }
+})
+```
 
 ### Cloudflare Turnstile
 
@@ -281,8 +325,10 @@ curl -sS -X POST https://challenges.cloudflare.com/turnstile/v0/siteverify \
 
 If your servers run under [Pterodactyl](https://pterodactyl.io/) (or the
 [Pelican](https://pelican.dev/) fork), the app can read each container's
-resource usage and send power signals. Provisioning, eggs and schedules stay in
-the panel — this only watches and signals.
+resource usage and send power signals. Administrators can use **Schedules** in this
+app for power, map and RCON actions with player checks and retries. Set the app
+timezone in **Settings** and check for conflicting schedules in the panel.
+Provisioning and egg management stay in the panel.
 
 **1. Create a Client API key.** In the panel, go to **Account Settings → API
 Credentials** and create a key. It looks like `ptlc_…` (Pelican issues `pacc_…`).
@@ -365,3 +411,33 @@ python scripts/fake_pterodactyl_panel.py --port 8099
 ```
 
 Then use `http://localhost:8099` as the panel URL with any non-empty key.
+
+## Local checks
+
+Use Python 3.12 in an activated virtual environment, Git and Node.js 22.12 or later in the 22.x series. Run these checks from the repository root.
+
+```sh
+python -m pip install --upgrade pip
+python -m pip install -r backend/requirements-dev.txt
+python -m pytest backend/tests -q
+cd frontend
+npm ci
+npm run typecheck
+npm run build
+npx playwright install --only-shell chromium
+npm run test:e2e
+```
+
+Backend tests use isolated SQLite databases. CI also runs the share, leaderboard and migration tests against PostgreSQL 16. To include those checks locally, set `SSM_TEST_POSTGRES_URL` to a disposable `postgresql+psycopg://...` test database before running pytest. The test role needs permission to create schemas. Each test rolls back its own schema.
+
+The browser tests serve the built UI on `127.0.0.1:18763` with an in-memory SQLite database and simulated game servers. On a minimal Linux host, add `--with-deps` to the Playwright install command.
+
+On Windows, with the virtual environment under `backend\.venv`, run `powershell -File scripts/dev.ps1` from the repository root for local development. Set `$env:ADMIN_PASSWORD` before first use. The loopback-only launcher defaults to `admin` for the local bootstrap password. If ports 8080 or 5173 are in use, pass `-ApiPort 18080 -UiPort 15173`. The launcher only restarts its own processes. Run `powershell -File scripts/dev.ps1 -Stop` to stop them.
+
+### Release checks
+
+Run `python scripts/release.py analyse` on a checkout with up-to-date tags. It considers committed changes on `develop`. Use `python scripts/release.py release --dry-run` to preview a release. Both commands keep the current branch and working files untouched.
+
+Publishing requires a clean working tree, push access to `origin` and an authenticated GitHub CLI (`gh`). The helper checks GitHub authentication before pushing, then publishes `master` and the release tag together. A release tag triggers the CI checks before the image can be published.
+
+Tagged images report the release version in `/openapi.json`. Local images default to `development` unless built with `--build-arg APP_VERSION=...`.

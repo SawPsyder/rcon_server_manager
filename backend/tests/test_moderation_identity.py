@@ -9,7 +9,7 @@ history read as empty.
 from __future__ import annotations
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.migrate import _renormalize_unknown_identities

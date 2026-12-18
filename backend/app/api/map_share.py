@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
-import secrets
 import threading
 import time
 from datetime import datetime
@@ -16,10 +15,11 @@ from sqlalchemy.orm import Session
 
 from app.api.palworld import _client, summarize_game_data
 from app.api.servers import get_server_or_404
+from app.api.share_write import ExpectedShare, revoke_share, save_share
 from app.config import get_settings
 from app.database import get_db
 from app.deps import client_ip
-from app.models import MapShare, Server, utcnow
+from app.models import MapShare, Server
 from app.schemas import PalworldWorldOut, PalworldWorldPlayer
 from app.services import rate_limit
 from app.services.palworld_api import GAMEDATA_DISABLED_CODE, PalworldApiError
@@ -166,36 +166,23 @@ def get_map_share(
 def create_or_get_map_share(
     server_id: int,
     db: Session = Depends(get_db),
+    expected: ExpectedShare = None,
 ) -> MapShareOut:
     _require_palworld(db, server_id)
-    row = db.query(MapShare).filter(MapShare.server_id == server_id).first()
-    if row:
-        return _share_out(row)
-
-    for _ in range(5):
-        token = secrets.token_urlsafe(32)
-        if not db.query(MapShare.id).filter(MapShare.token == token).first():
-            break
-    else:
-        raise HTTPException(status_code=500, detail="Could not allocate share token")
-
-    row = MapShare(token=token, server_id=server_id, created_at=utcnow())
-    db.add(row)
+    row = save_share(db, MapShare, server_id, expected)
+    result = _share_out(row)
     db.commit()
-    db.refresh(row)
-    return _share_out(row)
+    return result
 
 
 @admin_router.delete("/{server_id}/map-share", status_code=204)
 def revoke_map_share(
     server_id: int,
     db: Session = Depends(get_db),
+    expected: ExpectedShare = None,
 ) -> Response:
     _require_palworld(db, server_id)
-    row = db.query(MapShare).filter(MapShare.server_id == server_id).first()
-    if row:
-        db.delete(row)
-        db.commit()
+    revoke_share(db, MapShare, server_id, expected)
     return Response(status_code=204)
 
 

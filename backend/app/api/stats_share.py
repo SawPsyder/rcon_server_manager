@@ -6,8 +6,7 @@ Public routes never query the game: they read presence rows and samples.
 
 from __future__ import annotations
 
-import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
@@ -15,6 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.servers import get_server_or_404
+from app.api.share_write import ExpectedShare, revoke_share, save_share
 from app.api.stats import (
     MapStatRowOut,
     PublicNamedPlayerStatsOut,
@@ -24,12 +24,12 @@ from app.api.stats import (
 )
 from app.database import get_db
 from app.deps import client_ip
-from app.models import PlayerCountSample, PlayerServerStats, Server, StatsShare, utcnow
+from app.models import PlayerCountSample, PlayerServerStats, Server, StatsShare
 from app.server_types import DEFAULT_SERVER_TYPE, get_adapter
 from app.services import rate_limit
 from app.services.map_stats import DEFAULT_MIN_ACTIVE_MINUTES
 from app.services.player_leaderboard import build_player_leaderboard
-from app.services.presence import build_time_ranks, format_duration
+from app.services.presence import format_duration, server_playtime, session_is_current
 from app.services.roster import (
     looks_like_identity,
     public_extra,
@@ -170,14 +170,6 @@ def _share_and_server(db: Session, token: str) -> tuple[StatsShare, Server]:
     return row, server
 
 
-def _allocate_token(db: Session) -> str:
-    for _ in range(5):
-        token = secrets.token_urlsafe(32)
-        if not db.query(StatsShare.id).filter(StatsShare.token == token).first():
-            return token
-    raise HTTPException(status_code=500, detail="Could not allocate share token")
-
-
 def _public_name(name: str, *idents: str) -> str:
     """Display name for public payloads: never a platform / Steam id."""
     text = (name or "").strip()
@@ -199,7 +191,7 @@ def _latest_sample(db: Session, server_id: int) -> PlayerCountSample | None:
     return (
         db.query(PlayerCountSample)
         .filter(PlayerCountSample.server_id == server_id)
-        .order_by(PlayerCountSample.recorded_at.desc())
+        .order_by(PlayerCountSample.recorded_at.desc(), PlayerCountSample.id.desc())
         .first()
     )
 
@@ -207,22 +199,6 @@ def _latest_sample(db: Session, server_id: int) -> PlayerCountSample | None:
 def build_public_roster(db: Session, server_id: int) -> list[PublicRosterPlayer]:
     """Currently-online players from presence, extras from the latest sample."""
     now = datetime.now(timezone.utc)
-    ranks = build_time_ranks(db, server_id)
-    ranked_players = len(ranks)
-    sample = _latest_sample(db, server_id)
-    extras_by_id = (
-        roster_by_steamid(roster_from_json(getattr(sample, "roster_json", None)))
-        if sample is not None
-        else {}
-    )
-    # The collector stamps the sample and update_presence with the same instant,
-    # and skips update_presence entirely while a server is unreachable - so open
-    # sessions older than the newest sample are ones nobody got to close, not
-    # players who are still here. Without this the dashboard keeps a downed
-    # server's last roster "online" forever, session timer ticking up.
-    sample_at = _aware(getattr(sample, "recorded_at", None))
-    cutoff = sample_at - timedelta(seconds=1) if sample_at is not None else None
-
     rows = (
         db.query(PlayerServerStats)
         .filter(
@@ -232,12 +208,19 @@ def build_public_roster(db: Session, server_id: int) -> list[PublicRosterPlayer]
         .all()
     )
 
+    if not rows:
+        return []
+    sample = _latest_sample(db, server_id)
+    if sample:
+        rows = [row for row in rows if session_is_current(row, sample.recorded_at)]
+    if not rows:
+        return []
+    totals, ranked_players = server_playtime(db, server_id)
+    extras_by_id = roster_by_steamid(roster_from_json(sample.roster_json if sample else None))
     out: list[PublicRosterPlayer] = []
     for row in rows:
-        if cutoff is not None:
-            seen = _aware(row.last_seen_at)
-            if seen is None or seen < cutoff:
-                continue
+        person = totals.get(row.steam_id)
+        seconds = person.seconds if person else int(row.total_seconds or 0)
         start = _aware(row.session_started_at)
         session_seconds = 0
         if start is not None:
@@ -259,10 +242,10 @@ def build_public_roster(db: Session, server_id: int) -> list[PublicRosterPlayer]
                 extra=extra,
                 session_seconds=session_seconds,
                 session_pretty=format_duration(session_seconds),
-                total_seconds=int(row.total_seconds or 0),
-                total_pretty=format_duration(int(row.total_seconds or 0)),
-                visit_count=int(row.visit_count or 0),
-                rank=ranks.get(row.steam_id),
+                total_seconds=seconds,
+                total_pretty=format_duration(seconds),
+                visit_count=person.visits if person else int(row.visit_count or 0),
+                rank=person.rank if person else None,
                 ranked_players=ranked_players,
             )
         )
@@ -327,41 +310,27 @@ def create_or_update_stats_share(
     server_id: int,
     payload: StatsShareIn = Body(default_factory=StatsShareIn),
     db: Session = Depends(get_db),
+    expected: ExpectedShare = None,
 ) -> StatsShareOut:
     server = get_server_or_404(db, server_id)
     want_maps = payload.include_map_ranking
     include = bool(want_maps) and _type_has_map_ranking(server)
 
-    row = db.query(StatsShare).filter(StatsShare.server_id == server_id).first()
-    if row:
-        if want_maps is not None and row.include_map_ranking != include:
-            row.include_map_ranking = include
-            db.commit()
-            db.refresh(row)
-        return _share_out(row, include_map_ranking=_effective_map_ranking(row, server))
-
-    row = StatsShare(
-        token=_allocate_token(db),
-        server_id=server_id,
-        created_at=utcnow(),
-        include_map_ranking=include,
-    )
-    db.add(row)
+    changes = {"include_map_ranking": include} if want_maps is not None else {}
+    row = save_share(db, StatsShare, server_id, expected, **changes)
+    result = _share_out(row, include_map_ranking=_effective_map_ranking(row, server))
     db.commit()
-    db.refresh(row)
-    return _share_out(row, include_map_ranking=_effective_map_ranking(row, server))
+    return result
 
 
 @admin_router.delete("/{server_id}/stats-share", status_code=204)
 def revoke_stats_share(
     server_id: int,
     db: Session = Depends(get_db),
+    expected: ExpectedShare = None,
 ) -> Response:
     get_server_or_404(db, server_id)
-    row = db.query(StatsShare).filter(StatsShare.server_id == server_id).first()
-    if row:
-        db.delete(row)
-        db.commit()
+    revoke_share(db, StatsShare, server_id, expected)
     return Response(status_code=204)
 
 

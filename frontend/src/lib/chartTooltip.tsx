@@ -1,4 +1,4 @@
-import { Tooltip } from "recharts";
+import { Tooltip, useActiveTooltipCoordinate, usePlotArea } from "recharts";
 import type { TooltipProps } from "recharts";
 
 type Coord = { x?: number; y?: number };
@@ -22,8 +22,8 @@ export function tooltipIsOnRightHalf(
  * half, left of the hover on the right half. Also refuses to escape the
  * view box on Y so a tall overlay flips up instead of spilling off-canvas.
  */
-export function BoundedTooltip(props: TooltipProps<number, string>) {
-  const onRight = tooltipIsOnRightHalf(props.coordinate, props.viewBox);
+export function BoundedTooltip(props: TooltipProps) {
+  const onRight = tooltipIsOnRightHalf(useActiveTooltipCoordinate(), usePlotArea());
   return (
     <Tooltip
       {...props}
@@ -38,4 +38,3 @@ export function BoundedTooltip(props: TooltipProps<number, string>) {
     />
   );
 }
-BoundedTooltip.displayName = "Tooltip";
